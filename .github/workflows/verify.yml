@@ -2,6 +2,8 @@ name: verify
 
 on:
   pull_request: {}
+  push:
+    branches: [main]
   workflow_dispatch:
     inputs:
       public_release:
@@ -10,15 +12,18 @@ on:
         default: false
         type: boolean
 
+concurrency:
+  group: verify-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
 env:
   GNU_GLIBC_FLOOR: "2.35"
-  MUSL_GO_IMAGE: golang@sha256:c8e1680f8002c64ddfba276a3c1f763097cb182402673143a89dcca4c107cf17
-  MUSL_RUST_IMAGE: rust@sha256:77d036177a4caf204bf23c6c68e1aa013a0d919fd40058eb27943295080fe869
-  NATIVE_PYTHON: 3.12.10
-  RUST_TOOLCHAIN: 1.95.0
+  MUSL_GO_IMAGE: golang@sha256:73ccbb50bd7aee45389a12248d61e76f144a841429551fd6208201b535b09868
+  MUSL_RUST_IMAGE: rust@sha256:a10e64dd139b7387337c7fbe8aca31b959b57b2fd4c8ae20a02cf1d6ea424dce
+  RUST_TOOLCHAIN: 1.98.0
 
 jobs:
   release-prep-proof:
@@ -38,26 +43,31 @@ jobs:
 
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version-file: go.mod
+          go-version: 1.27.5
           cache-dependency-path: |
             go.sum
             examples/go.sum
 
-      - name: Reject tracked native executables
-        shell: bash
+      - name: Install checks for this repository
         run: |
-          if git ls-files | grep -E '(^|/)(gomonty-worker(\.exe)?|[^/]+\.(so|dylib|dll|a|lib))$'; then
-            echo "Native executables must be distributed as verified release assets, never tracked in Git." >&2
-            exit 1
-          fi
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component rustfmt,clippy
+          bash scripts/ci-tools.sh
 
-      - name: Verify manifest and release tooling
-        run: go test -race -count=1 ./internal/runtimebundle ./internal/ffi ./internal/cmd/runtime-release ./cmd/gomonty
+      - name: Check workflows, source, dependency pins, Rust tests and advisories
+        run: make check-source
 
-      - name: Verify the source-only module builds
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: '1.25.x'
+
+      - name: Check the minimum supported Go series
+        env:
+          GOTOOLCHAIN: local
+          CGO_ENABLED: "0"
         run: |
           go test -run '^$' ./...
-          go vet ./...
+          go test ./internal/... ./cmd/...
+          cd examples && go build ./...
 
   native:
     name: native ${{ matrix.name }}
@@ -73,7 +83,7 @@ jobs:
             runner: ubuntu-22.04-arm
             rust_target: aarch64-unknown-linux-gnu
           - name: darwin-arm64
-            runner: macos-14
+            runner: macos-15
             rust_target: aarch64-apple-darwin
           - name: windows-amd64
             runner: windows-2025
@@ -84,14 +94,10 @@ jobs:
 
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version-file: go.mod
+          go-version: 1.27.5
           cache-dependency-path: |
             go.sum
             examples/go.sum
-
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
-        with:
-          python-version: ${{ env.NATIVE_PYTHON }}
 
       - name: Verify GNU runtime floor
         if: startsWith(matrix.name, 'linux-')
@@ -101,7 +107,6 @@ jobs:
       - name: Install pinned Rust toolchain
         shell: bash
         run: |
-          test "$(python -c 'import platform; print(platform.python_version())')" = "$NATIVE_PYTHON"
           test "$(sed -n 's/^channel = "\([^"]*\)"/\1/p' rust-toolchain.toml)" = "$RUST_TOOLCHAIN"
           rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --target "${{ matrix.rust_target }}"
           rustup default "$RUST_TOOLCHAIN"
@@ -111,15 +116,16 @@ jobs:
         env:
           GOMONTY_CACHE_DIR: ${{ runner.temp }}/gomonty-cache
         run: |
-          PYO3_PYTHON="$(python -c 'import sys; print(sys.executable)')"
-          export PYO3_PYTHON
           go run ./cmd/gomonty prepare build --source . --json
           go run ./cmd/gomonty prepare build --source . --json
 
       - name: Run native tests
         env:
           GOMONTY_CACHE_DIR: ${{ runner.temp }}/gomonty-cache
-        run: go test -race -count=1 ./...
+        shell: bash
+        run: |
+          CGO_ENABLED=0 go test -count=1 ./...
+          go test -race -count=1 ./...
 
       - name: Run single-worker snapshot recovery stress
         if: matrix.name == 'linux-amd64'
@@ -172,11 +178,12 @@ jobs:
             "$MUSL_GO_IMAGE" \
             sh -c '
               set -eux
-              test "$(go env GOVERSION)" = go1.25.0
+              test "$(go env GOVERSION)" = go1.27.5
               test "$(go env GOHOSTOS)" = linux
               test "$(go env GOHOSTARCH)" = "${{ matrix.go_arch }}"
               CGO_ENABLED=0 go build -o .musl-smoke/gomonty ./cmd/gomonty
               CGO_ENABLED=0 go test -c -o .musl-smoke/gomonty.test ./
+              CGO_ENABLED=0 go test -c -o .musl-smoke/vfs.test ./vfs
               (cd examples && CGO_ENABLED=0 go build -o ../.musl-smoke/example ./cmd/example)
             '
 
@@ -189,17 +196,17 @@ jobs:
             "$MUSL_RUST_IMAGE" \
             sh -c '
               set -eux
-              apk add --no-cache bash=5.2.37-r0 build-base=0.5-r3 python3=3.12.13-r0
-              PYO3_PYTHON="$(command -v python3)"
-              export PYO3_PYTHON
+              apk add --no-cache bash=5.3.9-r1 build-base=0.5-r4 cmake=4.2.3-r0 perl=5.42.3-r0
               export MONTY_GO_FFI_MUSL_NATIVE=1
               export GOMONTY_CACHE_DIR=/work/.musl-cache-${{ matrix.name }}
               export CARGO_TARGET_DIR=/work/.musl-target-${{ matrix.name }}
-              /work/.musl-smoke/gomonty prepare build --source /work --json | tee /tmp/prepared.json
+              /work/.musl-smoke/gomonty prepare build --source /work --json > /tmp/prepared.json
+              cat /tmp/prepared.json
               grep -Fq "\"target\": \"${{ matrix.name }}\"" /tmp/prepared.json
-              grep -Fq "\"rust_toolchain\": \"1.95.0\"" /tmp/prepared.json
+              grep -Fq "\"rust_toolchain\": \"1.98.0\"" /tmp/prepared.json
               /work/.musl-smoke/gomonty prepare build --source /work --json
               /work/.musl-smoke/gomonty.test -test.count=1
+              /work/.musl-smoke/vfs.test -test.count=1
               /work/.musl-smoke/example
             '
 
@@ -216,7 +223,7 @@ jobs:
             "$MUSL_GO_IMAGE" \
             sh -c '
               set -eux
-              test "$(go env GOVERSION)" = go1.25.0
+              test "$(go env GOVERSION)" = go1.27.5
               test "$(go env GOHOSTOS)" = linux
               test "$(go env GOHOSTARCH)" = "${{ matrix.go_arch }}"
               # The Go race detector requires cgo; this portable musl path is intentionally CGO-free.

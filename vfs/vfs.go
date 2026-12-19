@@ -86,7 +86,7 @@ func HandlerWithClock(fileSystem FileSystem, environment Environment, clock Cloc
 	if clock == nil {
 		clock = systemClock{}
 	}
-	return func(_ context.Context, call monty.OSCall) (monty.Result, error) {
+	return func(ctx context.Context, call monty.OSCall) (monty.Result, error) {
 		if (strings.HasPrefix(string(call.Function), "Path.") || call.Function == monty.OSOpen) && fileSystem == nil {
 			message := "path operation called but no file system handler was provided"
 			return monty.Raise(monty.Exception{Type: "NotImplementedError", Arg: &message}), nil
@@ -208,7 +208,11 @@ func HandlerWithClock(fileSystem FileSystem, environment Environment, clock Cloc
 				return monty.Raise(mapError(err)), nil
 			}
 			return monty.Return(monty.Int(int64(written))), nil
-		case monty.OSOpen:
+		case monty.OSPathScan:
+			return scan(ctx, fileSystem, call)
+		case monty.OSPathWriteBytesAt:
+			return writeBytesAt(fileSystem, call)
+		case monty.OSOpen, monty.OSPathCreateExclusive:
 			pathValue, err := pathArg(call.Args, 0)
 			if err != nil {
 				return monty.Raise(mapError(err)), nil
@@ -216,6 +220,9 @@ func HandlerWithClock(fileSystem FileSystem, environment Environment, clock Cloc
 			mode, err := stringArg(call.Args, 1)
 			if err != nil {
 				return monty.Raise(mapError(err)), nil
+			}
+			if call.Function == monty.OSPathCreateExclusive {
+				return createExclusive(fileSystem, pathValue, mode, call.Kwargs)
 			}
 			if err := prepareOpen(fileSystem, pathValue, mode); err != nil {
 				return monty.Raise(mapError(err)), nil
@@ -347,6 +354,9 @@ func HandlerWithClock(fileSystem FileSystem, environment Environment, clock Cloc
 				}
 			}
 			return monty.Return(monty.DictValue(items)), nil
+		case monty.OSTime:
+			now := clock.Now()
+			return monty.Return(monty.Float(float64(now.Unix()) + float64(now.Nanosecond())/1e9)), nil
 		case monty.OSDateToday:
 			now := clock.Now()
 			year, month, day := now.Date()
@@ -375,8 +385,7 @@ func HandlerWithClock(fileSystem FileSystem, environment Environment, clock Cloc
 				TimezoneName: timezoneName,
 			})), nil
 		default:
-			message := "unsupported OS function"
-			return monty.Raise(monty.Exception{Type: "NotImplementedError", Arg: &message}), nil
+			return monty.NotHandled(), nil
 		}
 	}
 }
@@ -765,6 +774,10 @@ func SymlinkStat(mode int64, modifiedAt time.Time) monty.StatResult {
 func (fs *MemoryFS) writeFile(pathValue string, data []byte) (int, error) {
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
+	return fs.writeLocked(pathValue, data, 0o644)
+}
+
+func (fs *MemoryFS) writeLocked(pathValue string, data []byte, mode int64) (int, error) {
 
 	normalized := normalizePath(pathValue)
 	parent := path.Dir(normalized)
@@ -783,7 +796,7 @@ func (fs *MemoryFS) writeFile(pathValue string, data []byte) (int, error) {
 	fs.entries[normalized] = &entry{
 		kind: entryKindFile,
 		data: append([]byte(nil), data...),
-		stat: FileStat(int64(len(data)), 0o644, time.Now()),
+		stat: FileStat(int64(len(data)), mode, time.Now()),
 	}
 	return len(data), nil
 }
@@ -807,11 +820,11 @@ func (fs *MemoryFS) appendFile(pathValue string, data []byte) (int, error) {
 		return 0, &stdfs.PathError{Op: "append", Path: pathValue, Err: syscall.EISDIR}
 	}
 	if existing == nil {
-		existing = &entry{kind: entryKindFile}
+		existing = &entry{kind: entryKindFile, stat: FileStat(0, 0o644, time.Now())}
 		fs.entries[normalized] = existing
 	}
 	existing.data = append(existing.data, data...)
-	existing.stat = FileStat(int64(len(existing.data)), 0o644, time.Now())
+	existing.stat = FileStat(int64(len(existing.data)), existing.stat.Mode, time.Now())
 	return len(data), nil
 }
 

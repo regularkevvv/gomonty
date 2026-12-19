@@ -248,7 +248,7 @@ func (e *Error) Cause() error {
 
 func syntheticErrorJSON(message string) []byte {
 	payload := map[string]any{
-		"version":   1,
+		"version":   WireVersion,
 		"kind":      "api",
 		"type_name": "RuntimeError",
 		"message":   message,

@@ -128,7 +128,11 @@ func TestPublishedReleaseEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PrepareDownload public release: %v", err)
 	}
-	if prepared.Mode != PrepareDownload || prepared.RustToolchain != "1.95.0" {
+	manifest, err := runtimebundle.CurrentManifest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prepared.Mode != PrepareDownload || prepared.RustToolchain != manifest.RustToolchain {
 		t.Fatalf("prepared public runtime = %+v", prepared)
 	}
 	assertPreparedWorker(t)
@@ -152,4 +156,13 @@ func assertPreparedWorker(t *testing.T) {
 	if got := value.Raw(); got != int64(42) {
 		t.Fatalf("FeedRun value = %#v, want 42", got)
 	}
+	pair, err := repl.FeedRun(t.Context(), "[z, z]", FeedOptions{Inputs: map[string]Value{"z": Complex(1 + 2i)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	items, ok := pair.Raw().([]Value)
+	if !ok || len(items) != 2 || items[0].Raw() != complex128(1+2i) || items[1].Raw() != complex128(1+2i) {
+		t.Fatalf("protocol-9 release round trip = %v", pair)
+	}
+
 }

@@ -23,21 +23,6 @@ if [[ -z "$expected_rust" || "$actual_rust" != "$expected_rust" || "$actual_carg
   exit 1
 fi
 
-if [[ -z "${PYO3_PYTHON:-}" ]]; then
-  for candidate in python3 python; do
-    if command -v "$candidate" >/dev/null 2>&1; then
-      export PYO3_PYTHON
-      PYO3_PYTHON="$(command -v "$candidate")"
-      break
-    fi
-  done
-fi
-
-if [[ -z "${PYO3_PYTHON:-}" ]]; then
-  echo "set PYO3_PYTHON or install python3/python on PATH for PyO3 dependency discovery" >&2
-  exit 1
-fi
-
 if [[ "$SKIP_HEADER" != "1" ]] && ! command -v cbindgen >/dev/null 2>&1; then
   echo "cbindgen is required to refresh $HEADER_PATH" >&2
   exit 1
@@ -121,7 +106,11 @@ if [[ "$target" == *-unknown-linux-musl ]]; then
 
   linker_var="CARGO_TARGET_${target^^}_LINKER"
   linker_var="${linker_var//-/_}"
-  export "$linker_var=$ROOT_DIR/scripts/musl-linker.sh"
+  # Go module ZIPs omit executable bits and the module cache is read-only.
+  mkdir -p "$TARGET_ROOT/$target"
+  linker="$TARGET_ROOT/$target/gomonty-musl-linker"
+  install -m 755 "$ROOT_DIR/scripts/musl-linker.sh" "$linker"
+  export "$linker_var=$linker"
 fi
 
 if [[ -n "$OUTPUT_DIR" ]]; then

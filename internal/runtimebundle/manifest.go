@@ -43,6 +43,7 @@ var manifestFS embed.FS
 // runtime.
 type Manifest struct {
 	Schema         int      `json:"schema"`
+	BuildOnly      bool     `json:"build_only,omitempty"`
 	RuntimeVersion string   `json:"runtime_version"`
 	ReleaseTag     string   `json:"release_tag"`
 	ReleaseBaseURL string   `json:"release_base_url"`
@@ -163,17 +164,25 @@ func (m Manifest) Validate() error {
 			return fmt.Errorf("runtime manifest contains duplicate asset %s", target.Asset)
 		}
 		seenAssets[target.Asset] = struct{}{}
-		if !validHex(target.ArchiveSHA256, sha256.Size*2) || target.ArchiveSize <= 0 || target.ArchiveSize > maxArchiveSize {
+		if !validPayloadMetadata(m.BuildOnly, target.ArchiveSHA256, target.ArchiveSize) {
 			return fmt.Errorf("runtime manifest target %s has invalid archive metadata", target.ID)
 		}
-		if err := validateFiles(target); err != nil {
+		if err := validateFiles(target, m.BuildOnly); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func validateFiles(target Target) error {
+// A source revision cannot claim artifact hashes until all six builds finish.
+func validPayloadMetadata(buildOnly bool, digest string, size int64) bool {
+	if buildOnly {
+		return digest == "" && size == 0
+	}
+	return validHex(digest, sha256.Size*2) && strings.Trim(digest, "0") != "" && size > 0 && size <= maxArchiveSize
+}
+
+func validateFiles(target Target, buildOnly bool) error {
 	if len(target.Files) != 2 {
 		return fmt.Errorf("runtime manifest target %s must contain exactly a library and worker", target.ID)
 	}
@@ -191,7 +200,7 @@ func validateFiles(target Target) error {
 			return fmt.Errorf("runtime manifest target %s has duplicate file %q", target.ID, file.Name)
 		}
 		names[file.Name] = struct{}{}
-		if !validHex(file.SHA256, sha256.Size*2) || file.Size <= 0 || file.Size > maxArchiveSize {
+		if !validPayloadMetadata(buildOnly, file.SHA256, file.Size) {
 			return fmt.Errorf("runtime manifest target %s has invalid metadata for %s", target.ID, file.Name)
 		}
 	}

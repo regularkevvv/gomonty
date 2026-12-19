@@ -15,6 +15,8 @@ name = "gomonty-worker"
 path = "src/main.rs"
 
 [dependencies]
+monty_alloc = { workspace = true, features = ["exit-code"] }
+monty_types = { workspace = true, features = ["tzdb"] }
 monty_proto = { workspace = true, features = ["worker"] }
 
 [lints]

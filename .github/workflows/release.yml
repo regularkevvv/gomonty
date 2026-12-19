@@ -10,9 +10,7 @@ on:
 
 permissions:
   actions: read
-  contents: write
-  id-token: write
-  attestations: write
+  contents: read
 
 concurrency:
   group: publish-native-runtime
@@ -20,14 +18,20 @@ concurrency:
 
 env:
   GNU_GLIBC_FLOOR: "2.35"
-  MUSL_GO_IMAGE: golang@sha256:c8e1680f8002c64ddfba276a3c1f763097cb182402673143a89dcca4c107cf17
+  MUSL_GO_IMAGE: golang@sha256:73ccbb50bd7aee45389a12248d61e76f144a841429551fd6208201b535b09868
 
 jobs:
   publish:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      attestations: write
+      contents: write
+      id-token: write
     environment: native-runtime-release
     env:
+      GH_REPO: ${{ github.repository }}
       GH_TOKEN: ${{ github.token }}
       PREP_RUN_ID: ${{ inputs.prep_run_id }}
     outputs:
@@ -37,17 +41,23 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-          ref: main
+          ref: ${{ github.sha }}
 
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version-file: go.mod
+          go-version: 1.27.5
 
       - name: Require protected main
         id: release_target
         shell: bash
         run: |
           test "$GITHUB_REF" = "refs/heads/main"
+          test "$GITHUB_REPOSITORY" = "regularkevvv/gomonty"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          # Only publish an exact main revision that has completed its own verification.
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/verify.yml/runs?event=push&branch=main&head_sha=$GITHUB_SHA" \
+            | jq -e '.workflow_runs[0].conclusion == "success"'
           git rev-parse HEAD > release-target-sha.txt
           printf 'sha=%s\n' "$(cat release-target-sha.txt)" >> "$GITHUB_OUTPUT"
 
@@ -63,9 +73,14 @@ jobs:
           run_json="$(gh api -H "X-GitHub-Api-Version: 2026-03-10" "repos/${GITHUB_REPOSITORY}/actions/runs/${PREP_RUN_ID}")"
           test "$(jq -r .conclusion <<<"$run_json")" = "success"
           test "$(jq -r .name <<<"$run_json")" = "runtime-release-prep"
+          test "$(jq -r .path <<<"$run_json")" = ".github/workflows/release-prep.yml"
+          test "$(jq -r .event <<<"$run_json")" = "workflow_dispatch"
+          test "$(jq -r .head_branch <<<"$run_json")" = "main"
+          test "$(jq -r .head_repository.full_name <<<"$run_json")" = "$GITHUB_REPOSITORY"
           run_sha="$(jq -r .head_sha <<<"$run_json")"
           test -n "$run_sha"
           git merge-base --is-ancestor "$run_sha" HEAD
+          git diff --exit-code "$run_sha" HEAD -- . ':(exclude)internal/runtimebundle/manifests/current.json' ':(exclude)internal/ffi/include/monty_go_ffi.h'
           printf '%s\n' "$run_sha" > expected-source-sha.txt
 
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
@@ -84,6 +99,11 @@ jobs:
           go run ./internal/cmd/runtime-release verify \
             --manifest .release-package/current.json \
             --assets .release-package/assets
+          for file in .release-package/current.json .release-package/assets/*.zip; do
+            gh attestation verify "$file" --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/runtime-build.yml" \
+              --source-ref refs/heads/main --source-digest "$(cat expected-source-sha.txt)" --deny-self-hosted-runners
+          done
           go test -race -count=1 ./internal/runtimebundle ./internal/ffi ./internal/cmd/runtime-release ./cmd/gomonty
           git diff --check
 
@@ -98,6 +118,7 @@ jobs:
         id: create_release
         shell: bash
         run: |
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
           tag="$(sed -n 's/.*"release_tag": "\([^"]*\)".*/\1/p' .release-package/current.json)"
           test -n "$tag"
           target_sha="$(cat release-target-sha.txt)"
@@ -234,7 +255,7 @@ jobs:
           - name: linux-arm64
             runner: ubuntu-22.04-arm
           - name: darwin-arm64
-            runner: macos-14
+            runner: macos-15
           - name: windows-amd64
             runner: windows-2025
     steps:
@@ -244,7 +265,7 @@ jobs:
 
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version-file: go.mod
+          go-version: 1.27.5
 
       - name: Verify GNU runtime floor
         if: startsWith(matrix.name, 'linux-')
@@ -289,7 +310,7 @@ jobs:
             "$MUSL_GO_IMAGE" \
             sh -c '
               set -eux
-              test "$(go env GOVERSION)" = go1.25.0
+              test "$(go env GOVERSION)" = go1.27.5
               test "$(go env GOHOSTOS)" = linux
               test "$(go env GOHOSTARCH)" = "${{ matrix.go_arch }}"
               test -s /etc/ssl/certs/ca-certificates.crt

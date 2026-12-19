@@ -24,11 +24,13 @@ use std::{
 };
 
 use monty::MontyRun;
-use monty_pool::{Checkout, Pool, PoolConfig, PoolError, ReplConfig, ResumeValue, TurnEvent};
-use monty_type_checking::{SourceFile, type_check};
+use monty_pool::{
+    Checkout, Pool, PoolConfig, PoolError, ReplConfig, ResumeValue, TurnEvent, on_print_sync,
+};
+use monty_type_checking::{SourceFile, TypeChecker};
 use monty_types::{
-    AssertMessageAnnotations, CompileOptions as MontyCompileOptions, ExcType, MontyException,
-    MontyObject, PrintStream,
+    AssertMessageAnnotations, CompileOptions as MontyCompileOptions, DateTimeSource, ExcType,
+    MontyException, MontyObject, OsPolicy, PrintStream, TypeCheckingConfig,
 };
 use wire::{
     WIRE_CALL_RESULT_EXCEPTION, WIRE_CALL_RESULT_PENDING, WIRE_CALL_RESULT_RETURN,
@@ -39,7 +41,24 @@ use wire::{
     WireReplOptions, WireStartOptions, WireValue,
 };
 
-const STATE_VERSION: u32 = 1;
+// Version 2 uses Monty's graph values and the protocol-9 snapshot format.
+const STATE_VERSION: u32 = 2;
+
+// Foreign calls can arrive on different OS threads. The pool, its child IO,
+// and refill tasks must share a runtime that outlives every checkout.
+fn wait_for<T>(operation: impl Future<Output = Result<T, PoolError>>) -> Result<T, PoolError> {
+    static RUNTIME: OnceLock<std::io::Result<tokio::runtime::Runtime>> = OnceLock::new();
+    let runtime = RUNTIME
+        .get_or_init(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+        })
+        .as_ref()
+        .map_err(|err| PoolError::Spawn(format!("initialize Tokio: {err}")))?;
+    runtime.block_on(operation)
+}
 
 static DEFAULT_POOL: OnceLock<Arc<Pool>> = OnceLock::new();
 
@@ -117,6 +136,7 @@ struct RunnerEnvelope {
 #[derive(serde::Serialize, serde::Deserialize)]
 struct ReplEnvelope {
     version: u32,
+    #[serde(with = "serde_bytes")]
     state: Vec<u8>,
     options: WireReplOptions,
     script_name: String,
@@ -125,6 +145,7 @@ struct ReplEnvelope {
 #[derive(serde::Serialize, serde::Deserialize)]
 struct SnapshotEnvelope {
     version: u32,
+    #[serde(with = "serde_bytes")]
     state: Vec<u8>,
     options: WireReplOptions,
     script_name: String,
@@ -330,6 +351,10 @@ impl FfiError {
     }
 
     fn display(&self, format: &str, _color: bool) -> Result<String, String> {
+        // The worker renders diagnostics before they cross the process boundary.
+        if let Self::Typing(message) = self {
+            return Ok(message.clone());
+        }
         if !matches!(format, "traceback" | "type-msg" | "msg") {
             return Err(format!(
                 "invalid display format '{format}', expected 'traceback', 'type-msg', or 'msg'"
@@ -416,77 +441,75 @@ impl StoredProgress {
 }
 
 fn describe_event(event: &TurnEvent, script_name: &str, is_repl: bool) -> WireProgressPayload {
+    let mut payload = WireProgressPayload {
+        version: wire::WIRE_VERSION,
+        script_name: script_name.to_owned(),
+        is_repl,
+        ..WireProgressPayload::default()
+    };
     match event {
         TurnEvent::FunctionCall {
             function_name,
             args,
-            kwargs,
             call_id,
-            method_call,
-        } => WireProgressPayload {
-            variant: WIRE_PROGRESS_FUNCTION_CALL,
-            version: wire::WIRE_VERSION,
-            script_name: script_name.to_owned(),
-            is_repl,
-            is_method_call: *method_call,
-            function_name: function_name.clone(),
-            args: args.iter().map(WireValue::from_monty).collect(),
-            kwargs: wire_pairs(kwargs),
-            call_id: *call_id,
-            ..WireProgressPayload::default()
-        },
+            allow_eager_await,
+            object_id,
+            position,
+            ..
+        } => {
+            payload.variant = WIRE_PROGRESS_FUNCTION_CALL;
+            payload.object_id = object_id.map(|id| id.to_string());
+            payload.function_name.clone_from(function_name);
+            payload.call = Some(wire::WireCallArgs::from_monty(args));
+            payload.call_id = *call_id;
+            payload.allow_eager_await = *allow_eager_await;
+            payload.position = Some(position.clone());
+        }
         TurnEvent::OsCall {
             function_name,
             args,
-            kwargs,
             call_id,
-        } => WireProgressPayload {
-            variant: WIRE_PROGRESS_FUNCTION_CALL,
-            version: wire::WIRE_VERSION,
-            script_name: script_name.to_owned(),
-            is_repl,
-            is_os_function: true,
-            function_name: function_name.clone(),
-            args: args.iter().map(WireValue::from_monty).collect(),
-            kwargs: wire_pairs(kwargs),
-            call_id: *call_id,
-            ..WireProgressPayload::default()
-        },
-        TurnEvent::NameLookup { name } => WireProgressPayload {
-            variant: WIRE_PROGRESS_NAME_LOOKUP,
-            version: wire::WIRE_VERSION,
-            script_name: script_name.to_owned(),
-            is_repl,
-            variable_name: name.clone(),
-            ..WireProgressPayload::default()
-        },
-        TurnEvent::ResolveFutures { pending_call_ids } => WireProgressPayload {
-            variant: WIRE_PROGRESS_FUTURE,
-            version: wire::WIRE_VERSION,
-            script_name: script_name.to_owned(),
-            is_repl,
-            pending_call_ids: pending_call_ids.clone(),
-            ..WireProgressPayload::default()
-        },
-        TurnEvent::Complete(output) => WireProgressPayload {
-            variant: WIRE_PROGRESS_COMPLETE,
-            version: wire::WIRE_VERSION,
-            script_name: script_name.to_owned(),
-            is_repl,
-            output: Some(WireValue::from_monty(output)),
-            ..WireProgressPayload::default()
-        },
+            allow_eager_await,
+            position,
+            system_sleep,
+            ..
+        } => {
+            payload.variant = WIRE_PROGRESS_FUNCTION_CALL;
+            payload.is_os_function = true;
+            payload.function_name.clone_from(function_name);
+            payload.call = Some(wire::WireCallArgs::from_monty(args));
+            payload.call_id = *call_id;
+            payload.allow_eager_await = *allow_eager_await;
+            payload.position = Some(position.clone());
+            payload.sleep_ns =
+                system_sleep.map(|d| i64::try_from(d.as_nanos()).unwrap_or(i64::MAX));
+        }
+        TurnEvent::NameLookup {
+            name,
+            object_id,
+            position,
+            ..
+        } => {
+            payload.variant = WIRE_PROGRESS_NAME_LOOKUP;
+            payload.variable_name.clone_from(name);
+            payload.object_id = object_id.map(|id| id.to_string());
+            payload.position = Some(position.clone());
+        }
+        TurnEvent::ResolveFutures {
+            pending_call_ids,
+            position,
+            ..
+        } => {
+            payload.variant = WIRE_PROGRESS_FUTURE;
+            payload.pending_call_ids.clone_from(pending_call_ids);
+            payload.position = Some(position.clone());
+        }
+        TurnEvent::Complete(output) => {
+            payload.variant = WIRE_PROGRESS_COMPLETE;
+            payload.output = Some(WireValue::from_monty(output));
+        }
     }
-}
-
-fn wire_pairs(items: &[(MontyObject, MontyObject)]) -> Vec<wire::WirePair> {
-    items
-        .iter()
-        .map(|(key, value)| wire::WirePair {
-            key: WireValue::from_monty(key),
-            value: WireValue::from_monty(value),
-        })
-        .collect()
+    payload
 }
 
 fn default_pool() -> Result<Arc<Pool>, FfiError> {
@@ -526,10 +549,20 @@ fn repl_config(options: &WireReplOptions) -> ReplConfig {
         limits: options.limits.clone().map(Into::into),
         type_check: options.type_check,
         type_check_stubs: options.type_check_stubs.clone(),
+        type_check_config: TypeCheckingConfig {
+            format: options.type_check_format,
+            color: options.type_check_color,
+        },
         assert_message_annotations: options.assert_message_annotations.map_or_else(
             AssertMessageAnnotations::default,
             AssertMessageAnnotations::from_max_bytes,
         ),
+        // The Go OS callback has always owned date.today and datetime.now.
+        os_policy: OsPolicy {
+            datetime: DateTimeSource::CallHost,
+            ..OsPolicy::default()
+        },
+        ..ReplConfig::default()
     }
 }
 
@@ -538,8 +571,8 @@ fn new_idle_session(pool: Arc<Pool>, options: WireReplOptions) -> Result<ReplSes
         .script_name
         .clone()
         .unwrap_or_else(|| "main.py".to_owned());
-    let mut checkout = pool.checkout(&repl_config(&options))?;
-    let checkpoint = checkout.dump()?;
+    let mut checkout = wait_for(pool.checkout(&repl_config(&options)))?;
+    let checkpoint = wait_for(checkout.dump())?;
     Ok(ReplSession {
         pool,
         checkout,
@@ -555,8 +588,9 @@ fn restore_idle_session(
     fallback_script_name: String,
     state: Vec<u8>,
 ) -> Result<ReplSession, PoolError> {
-    let mut checkout = pool.checkout(&repl_config(&options))?;
-    let (event, restored_name) = checkout.restore(state.clone(), Vec::new(), &mut |_, _| {})?;
+    let mut checkout = wait_for(pool.checkout(&repl_config(&options)))?;
+    let (event, restored_name) =
+        wait_for(checkout.restore(state.clone(), Vec::new(), &mut on_print_sync(|_, _| {})))?;
     if event.is_some() {
         return Err(PoolError::Protocol(
             "expected an idle REPL dump, found a suspended snapshot".into(),
@@ -577,11 +611,19 @@ fn recover_repl(
     script_name: String,
     mut checkout: Checkout,
     rollback: Vec<u8>,
+    failure: Option<&PoolError>,
 ) -> RecoveredRepl {
-    // A runtime/type error leaves the session usable. Dump it and restore it
-    // into a clean checkout; if the dump is still suspended (e.g. the host
-    // supplied an over-depth callback result), abandon to the pre-feed state.
-    let current = checkout.dump().ok();
+    // Only ordinary Python exceptions can commit partial mutations. Monty
+    // explicitly provides no heap guarantees after a soft memory/time limit.
+    // Treat a host-raised MemoryError or TimeoutError conservatively too.
+    let current = match failure {
+        Some(PoolError::Runtime(exc))
+            if !matches!(exc.exc_type(), ExcType::MemoryError | ExcType::TimeoutError) =>
+        {
+            wait_for(checkout.dump()).ok()
+        }
+        _ => None,
+    };
     drop(checkout);
 
     if let Some(state) = current
@@ -668,6 +710,7 @@ fn decode_call_result(result: WireCallResult) -> Result<ResumeValue, FfiError> {
             result.arg,
         ))),
         WIRE_CALL_RESULT_PENDING => Ok(ResumeValue::Future),
+        wire::WIRE_CALL_RESULT_NOT_HANDLED => Ok(ResumeValue::NotHandled),
         other => Err(FfiError::Api(format!("unknown call result kind: {other}"))),
     }
 }
@@ -694,10 +737,7 @@ fn decode_future_results(results: WireFutureResults) -> Result<Vec<(u32, ResumeV
         .into_iter()
         .map(|(call_id, result)| {
             let value = decode_call_result(result)?;
-            if matches!(
-                value,
-                ResumeValue::Future | ResumeValue::NotFound | ResumeValue::NotHandled
-            ) {
+            if !matches!(value, ResumeValue::Return(_) | ResumeValue::Error(_)) {
                 return Err(FfiError::Api(format!(
                     "future {call_id} must resolve to a return value or exception"
                 )));
@@ -717,7 +757,11 @@ fn type_check_runner(runner: &MontyGoRunner, prefix: Option<&str>) -> Result<(),
     let script_name = runner.options.script_name.as_deref().unwrap_or("main.py");
     let source = SourceFile::new(&runner.code, script_name);
     let prefix = prefix.map(|value| SourceFile::new(value, "type_stubs.py"));
-    match type_check(&source, prefix.as_ref()) {
+    let config = TypeCheckingConfig {
+        format: runner.options.type_check_format,
+        color: runner.options.type_check_color,
+    };
+    match TypeChecker::default().run(&source, prefix.as_ref(), config) {
         Ok(None) => Ok(()),
         Ok(Some(error)) => Err(FfiError::Typing(error.to_string())),
         Err(error) => Err(FfiError::Api(error)),
@@ -739,6 +783,7 @@ fn build_runner(code: String, mut options: WireCompileOptions) -> Result<MontyGo
             AssertMessageAnnotations::default,
             AssertMessageAnnotations::from_max_bytes,
         ),
+        ..MontyCompileOptions::default()
     };
     MontyRun::new(code.clone(), &script_name, inputs, compile_options)
         .map_err(FfiError::Exception)?;
@@ -775,20 +820,22 @@ fn start_runner(
         limits: options.limits,
         type_check: runner.options.type_check,
         type_check_stubs: runner.options.type_check_stubs.clone(),
+        type_check_format: runner.options.type_check_format,
+        type_check_color: runner.options.type_check_color,
         assert_message_annotations: runner.options.assert_message_annotations,
     };
-    let mut checkout = match pool.checkout(&repl_config(&repl_options)) {
+    let mut checkout = match wait_for(pool.checkout(&repl_config(&repl_options))) {
         Ok(checkout) => checkout,
         Err(error) => return Err((error.into(), Vec::new())),
     };
     let mut prints = Vec::new();
-    let event = checkout.feed(
+    let event = wait_for(checkout.feed(
         &runner.code,
         inputs,
         Vec::new(),
         false,
-        &mut |stream, text| collect_print(&mut prints, stream, text),
-    );
+        &mut on_print_sync(|stream, text| collect_print(&mut prints, stream, text)),
+    ));
     let event = match event {
         Ok(event) => event,
         Err(error) => return Err((error.into(), prints)),
@@ -847,13 +894,13 @@ fn feed_repl(
     } = session;
     let rollback = checkpoint;
     let mut prints = Vec::new();
-    let event = checkout.feed(
+    let event = wait_for(checkout.feed(
         code,
         inputs,
         Vec::new(),
         options.skip_type_check,
-        &mut |stream, text| collect_print(&mut prints, stream, text),
-    );
+        &mut on_print_sync(|stream, text| collect_print(&mut prints, stream, text)),
+    ));
     let event = match event {
         Ok(event) => event,
         Err(error) => {
@@ -863,6 +910,7 @@ fn feed_repl(
                 script_name,
                 checkout,
                 rollback,
+                Some(&error),
             );
             return Err((error.into(), repl, prints));
         }
@@ -893,7 +941,7 @@ fn progress_from_event(
 ) -> Result<StoredProgress, ProgressFailure> {
     match event {
         TurnEvent::Complete(output) if is_repl => {
-            let checkpoint = match checkout.dump() {
+            let checkpoint = match wait_for(checkout.dump()) {
                 Ok(checkpoint) => checkpoint,
                 Err(error) => {
                     let repl = rollback.and_then(|rollback| {
@@ -903,6 +951,7 @@ fn progress_from_event(
                             script_name.clone(),
                             checkout,
                             rollback,
+                            Some(&error),
                         )
                     });
                     return Err((error.into(), repl));
@@ -922,7 +971,7 @@ fn progress_from_event(
             }))
         }
         TurnEvent::Complete(output) => {
-            checkout.finish().map_err(|error| (error.into(), None))?;
+            wait_for(checkout.finish()).map_err(|error| (error.into(), None))?;
             Ok(StoredProgress::Complete(CompleteProgress {
                 output,
                 script_name,
@@ -968,6 +1017,7 @@ fn advance_progress(
                         script_name.clone(),
                         checkout,
                         rollback,
+                        Some(&error),
                     )
                 })
             } else {
@@ -1001,15 +1051,17 @@ fn restore_active(
         ));
     }
     let pool = default_pool()?;
-    let mut checkout = pool
-        .checkout(&repl_config(&envelope.options))
-        .map_err(FfiError::from)?;
+    let mut checkout =
+        wait_for(pool.checkout(&repl_config(&envelope.options))).map_err(FfiError::from)?;
     let mut prints = Vec::new();
-    let (event, restored_name) = checkout
-        .restore(envelope.state, Vec::new(), &mut |stream, text| {
+    let (event, restored_name) = wait_for(checkout.restore(
+        envelope.state,
+        Vec::new(),
+        &mut on_print_sync(|stream, text| {
             collect_print(&mut prints, stream, text);
-        })
-        .map_err(FfiError::from)?;
+        }),
+    ))
+    .map_err(FfiError::from)?;
     let event = event.ok_or_else(|| {
         FfiError::Api("expected a suspended snapshot, found an idle REPL dump".to_owned())
     })?;
@@ -1097,7 +1149,7 @@ pub extern "C" fn monty_go_repl_free(repl: *mut MontyGoRepl) {
             // An idle session can safely return its worker to the pool. Errors
             // cannot cross a destructor boundary; `finish` already discards a
             // worker on reset failure, keeping the pool healthy.
-            let _ = session.checkout.finish();
+            let _ = wait_for(session.checkout.finish());
         }
     }
 }
@@ -1170,7 +1222,7 @@ pub extern "C" fn monty_go_runtime_init(
             Ok(path) => PathBuf::from(path),
             Err(error) => return error_ptr(error),
         };
-        let pool = match Pool::new(PoolConfig::subprocess(path)) {
+        let pool = match wait_for(Pool::new(PoolConfig::subprocess(path))) {
             Ok(pool) => Arc::new(pool),
             Err(error) => return error_ptr(error.into()),
         };
@@ -1594,7 +1646,7 @@ pub extern "C" fn monty_go_progress_dump(
             }
             None => return Err(FfiError::Api("progress handle is empty".to_owned())),
         };
-        let state = active.checkout.dump().map_err(FfiError::from)?;
+        let state = wait_for(active.checkout.dump()).map_err(FfiError::from)?;
         encode_state(&SnapshotEnvelope {
             version: STATE_VERSION,
             state,
@@ -1683,6 +1735,7 @@ fn invalid_resume(active: ActiveProgress, error: FfiError) -> MontyGoOpResult {
                 active.script_name,
                 active.checkout,
                 rollback,
+                None,
             )
         })
     } else {
@@ -1723,9 +1776,10 @@ pub extern "C" fn monty_go_progress_resume_call(
             Err(error) => return invalid_resume(active, error),
         };
         match advance_progress(active, |checkout, prints| {
-            checkout.resume(value, &mut |stream, text| {
-                collect_print(prints, stream, text);
-            })
+            wait_for(checkout.resume(
+                value,
+                &mut on_print_sync(|stream, text| collect_print(prints, stream, text)),
+            ))
         }) {
             Ok((progress, prints)) => MontyGoOpResult::ok(progress, &prints),
             Err((error, repl, prints)) => MontyGoOpResult::err(error, repl, &prints),
@@ -1766,9 +1820,10 @@ pub extern "C" fn monty_go_progress_resume_lookup(
             Err(error) => return invalid_resume(active, error),
         };
         match advance_progress(active, |checkout, prints| {
-            checkout.resume_name_lookup(value, &mut |stream, text| {
-                collect_print(prints, stream, text);
-            })
+            wait_for(checkout.resume_name_lookup(
+                value,
+                &mut on_print_sync(|stream, text| collect_print(prints, stream, text)),
+            ))
         }) {
             Ok((progress, prints)) => MontyGoOpResult::ok(progress, &prints),
             Err((error, repl, prints)) => MontyGoOpResult::err(error, repl, &prints),
@@ -1809,9 +1864,10 @@ pub extern "C" fn monty_go_progress_resume_futures(
             Err(error) => return invalid_resume(active, error),
         };
         match advance_progress(active, |checkout, prints| {
-            checkout.resume_futures(values, &mut |stream, text| {
-                collect_print(prints, stream, text);
-            })
+            wait_for(checkout.resume_futures(
+                values,
+                &mut on_print_sync(|stream, text| collect_print(prints, stream, text)),
+            ))
         }) {
             Ok((progress, prints)) => MontyGoOpResult::ok(progress, &prints),
             Err((error, repl, prints)) => MontyGoOpResult::err(error, repl, &prints),

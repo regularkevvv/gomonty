@@ -70,6 +70,9 @@ func (p preparer) prepare(ctx context.Context) (Result, error) {
 	if p.options.Mode != ModeDownload && p.options.Mode != ModeBuild {
 		return Result{}, fmt.Errorf("unknown preparation mode %q; use %q or %q", p.options.Mode, ModeDownload, ModeBuild)
 	}
+	if p.options.Mode == ModeDownload && p.manifest.BuildOnly {
+		return Result{}, fmt.Errorf("%w: this revision only supports prepare build until release artifacts are verified", ErrNotPrepared)
+	}
 	if p.options.Mode == ModeDownload && p.options.SourceDir != "" {
 		return Result{}, errors.New("source directory is only valid for build preparation")
 	}

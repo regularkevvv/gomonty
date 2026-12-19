@@ -74,7 +74,7 @@ func (*Error) Close() {}
 // JSON returns a synthetic API error payload.
 func (e *Error) JSON() []byte {
 	payload := map[string]any{
-		"version":   1,
+		"version":   WireVersion,
 		"kind":      "api",
 		"type_name": "RuntimeError",
 		"message":   e.message,

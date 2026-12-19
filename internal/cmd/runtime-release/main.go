@@ -18,9 +18,16 @@ func main() {
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: runtime-release <generate|verify|verify-input|inspect-input> [flags]")
+		return fmt.Errorf("usage: runtime-release <source-digest|generate|verify|verify-input|inspect-input> [flags]")
 	}
 	switch args[0] {
+	case "source-digest":
+		digest, err := runtimebundle.ComputeNativeSourceDigest(".")
+		if err != nil {
+			return err
+		}
+		fmt.Println(digest)
+		return nil
 	case "generate":
 		flags := flag.NewFlagSet("generate", flag.ContinueOnError)
 		manifestPath := flags.String("manifest", "internal/runtimebundle/manifests/current.json", "manifest path")

@@ -159,3 +159,36 @@ func TestHandlerLatestMontyCapabilitiesStayAbstract(t *testing.T) {
 		t.Fatalf("datetime.now result = %#v, %v", now, ok)
 	}
 }
+
+func TestExclusiveCreationAndWriteBounds(t *testing.T) {
+	fs := NewMemoryFS()
+	handle := Handler(fs, nil)
+	create := monty.OSCall{Function: monty.OSPathCreateExclusive, Args: []monty.Value{monty.PathValue("/test"), monty.String("wb+")},
+		Kwargs: monty.Dict{{Key: monty.String("permissions"), Value: monty.Int(0o600)}}}
+	result, err := handle(t.Context(), create)
+	if err != nil || result.Value().Kind() != "file_handle" {
+		t.Fatalf("create = %#v %v", result, err)
+	}
+	if _, err := fs.WriteBytesAt("/test", 0, []byte("abc")); err != nil {
+		t.Fatal(err)
+	}
+	result, err = handle(t.Context(), create)
+	if exc, ok := result.Raised(); err != nil || !ok || exc.Type != "FileExistsError" {
+		t.Fatalf("duplicate create = %#v %v", result, err)
+	}
+	for _, offset := range []int64{-1, 4, 1 << 62} {
+		if _, err := fs.WriteBytesAt("/test", offset, []byte("bad")); err == nil {
+			t.Fatalf("accepted offset %d", offset)
+		}
+	}
+	stat, err := fs.Stat("/test")
+	if err != nil || stat.Size != 3 || stat.Mode&0o777 != 0o600 {
+		t.Fatalf("stat = %#v %v", stat, err)
+	}
+	if err := fs.CreateExclusive("/other", 0o777); err == nil {
+		t.Fatal("accepted executable permissions")
+	}
+	if exists, _ := fs.Exists("/other"); exists {
+		t.Fatal("created file with invalid permissions")
+	}
+}

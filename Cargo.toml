@@ -4,8 +4,8 @@ members = ["crates/gomonty-worker", "crates/monty-go-ffi"]
 
 [workspace.package]
 edition = "2024"
-version = "0.0.14"
-rust-version = "1.95"
+version = "0.1.0"
+rust-version = "1.98"
 license = "MIT"
 authors = ["Eric Hauser"]
 categories = ["compilers", "emulators", "development-tools"]
@@ -20,19 +20,20 @@ codegen-units = 1
 strip = true
 
 [workspace.dependencies]
-# Upstream Monty v0.0.19. Keep every Monty crate on the exact same release
-# commit: the subprocess protocol intentionally rejects version skew.
-monty = { git = "https://github.com/pydantic/monty.git", rev = "e347739909877f4fb03877e23dd092286fc7e659" }
-monty_pool = { git = "https://github.com/pydantic/monty.git", package = "monty-pool", rev = "e347739909877f4fb03877e23dd092286fc7e659" }
-monty_proto = { git = "https://github.com/pydantic/monty.git", package = "monty-proto", rev = "e347739909877f4fb03877e23dd092286fc7e659" }
-monty_types = { git = "https://github.com/pydantic/monty.git", package = "monty-types", rev = "e347739909877f4fb03877e23dd092286fc7e659" }
-monty_type_checking = { git = "https://github.com/pydantic/monty.git", package = "monty-type-checking", rev = "e347739909877f4fb03877e23dd092286fc7e659" }
+# Keep all Monty crates on one reviewed commit. The worker and pool
+# negotiate the subprocess protocol at session startup.
+monty = { git = "https://github.com/pydantic/monty.git", rev = "a47011c1987a52f023ee0e4d2abbc982fde29fbc" }
+monty_alloc = { git = "https://github.com/pydantic/monty.git", package = "monty-alloc", rev = "a47011c1987a52f023ee0e4d2abbc982fde29fbc" }
+monty_pool = { git = "https://github.com/pydantic/monty.git", package = "monty-pool", rev = "a47011c1987a52f023ee0e4d2abbc982fde29fbc" }
+monty_proto = { git = "https://github.com/pydantic/monty.git", package = "monty-proto", rev = "a47011c1987a52f023ee0e4d2abbc982fde29fbc" }
+monty_types = { git = "https://github.com/pydantic/monty.git", package = "monty-types", rev = "a47011c1987a52f023ee0e4d2abbc982fde29fbc" }
+monty_type_checking = { git = "https://github.com/pydantic/monty.git", package = "monty-type-checking", rev = "a47011c1987a52f023ee0e4d2abbc982fde29fbc" }
+tokio = { version = "1", features = ["rt-multi-thread", "time"] }
+serde_bytes = "0.11"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 rmp-serde = "1.3"
-postcard = { version = "1.1", features = ["alloc"] }
 num-bigint = { version = "0.4", features = ["serde"] }
-pretty_assertions = "1.4"
 
 [workspace.lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(codspeed)'] }

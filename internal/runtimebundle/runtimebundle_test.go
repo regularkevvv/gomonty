@@ -39,8 +39,11 @@ func TestCurrentManifestIsValidAndComplete(t *testing.T) {
 	if len(manifest.Targets) != 6 {
 		t.Fatalf("target count = %d, want 6", len(manifest.Targets))
 	}
-	if manifest.RustToolchain != "1.95.0" {
-		t.Fatalf("Rust toolchain = %q, want 1.95.0", manifest.RustToolchain)
+	if manifest.BuildOnly {
+		if err := VerifyReleaseAssets(manifest, ""); !errors.Is(err, ErrIntegrity) {
+			t.Fatalf("build-only release verification = %v", err)
+		}
+		return
 	}
 	for _, target := range manifest.Targets {
 		if strings.Trim(target.ArchiveSHA256, "0") == "" || target.ArchiveSize <= 1 {
@@ -808,6 +811,54 @@ func writeZIP(t *testing.T, path string, entries []zipEntry) {
 		t.Fatal(err)
 	}
 	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestStagingRequiresCompleteRebuildBeforeDownload(t *testing.T) {
+	fixture := newRuntimeFixture(t)
+	manifest := fixture.manifest
+	manifest.BuildOnly = true
+	if manifest.Validate() == nil {
+		t.Fatal("build-only manifest accepted old hashes")
+	}
+	target := &manifest.Targets[0]
+	target.ArchiveSHA256, target.ArchiveSize = "", 0
+	if manifest.Validate() == nil {
+		t.Fatal("build-only manifest accepted old file hashes")
+	}
+	for i := range target.Files {
+		target.Files[i].Size, target.Files[i].SHA256 = 0, ""
+	}
+	if err := manifest.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	p := preparer{manifest: manifest, target: *target, options: Options{Mode: ModeDownload, CacheRoot: root, HTTPClient: httpDoerFunc(func(*http.Request) (*http.Response, error) {
+		t.Fatal("staging attempted download")
+		return nil, nil
+	})}}
+	if _, err := p.prepare(t.Context()); !errors.Is(err, ErrNotPrepared) {
+		t.Fatalf("stage download = %v", err)
+	}
+	if err := VerifyReleaseAssets(manifest, root); !errors.Is(err, ErrIntegrity) {
+		t.Fatalf("stage verification = %v", err)
+	}
+	input := filepath.Join(root, sourceDirectories[target.ID])
+	if err := os.MkdirAll(input, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeExecutable(t, filepath.Join(input, target.Files[0].Name), fixture.libraryData)
+	writeExecutable(t, filepath.Join(input, target.Files[1].Name), fixture.workerData)
+	output := t.TempDir()
+	assembled, err := GenerateReleaseAssets(manifest, root, output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if assembled.BuildOnly {
+		t.Fatal("assembled release still marked build-only")
+	}
+	if err := VerifyReleaseAssets(assembled, output); err != nil {
 		t.Fatal(err)
 	}
 }

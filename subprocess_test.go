@@ -293,11 +293,8 @@ func TestLatestMontyValueVariantsRoundTrip(t *testing.T) {
 	if !ok || builtin.Name != "len" {
 		t.Fatalf("builtin value = %#v, %v", builtin, ok)
 	}
-	// Monty v0.0.19 exposes user-defined class objects as opaque repr values;
-	// only built-in type objects currently cross the public output boundary as
-	// structured Type values.
-	if got := items[2]; got.Kind() != "repr" || got.Raw() != "<class 'Widget'>" {
-		t.Fatalf("user-defined type value = kind %q raw %#v", got.Kind(), got.Raw())
+	if got, ok := items[2].Class(); !ok || got.Name != "Widget" || got.HostDefined || got.ID == "" {
+		t.Fatalf("user-defined class = %#v, %v", got, ok)
 	}
 
 	inputRunner, err := New("python_type is int and builtin([1, 2, 3]) == 3", CompileOptions{

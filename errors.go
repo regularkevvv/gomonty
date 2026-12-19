@@ -72,20 +72,19 @@ type RuntimeError struct {
 	Frames []Frame
 }
 
-// TypingError is raised for static type-check failures and can re-render the
-// diagnostics using the formatter strings supported by Rust.
+// TypingError contains diagnostics rendered by Monty during type checking.
 type TypingError struct {
 	baseError
 }
 
-// Display renders the typing diagnostics using one of Rust's formatter names:
-// `full`, `concise`, `azure`, `json`, `jsonlines`, `rdjson`, `pylint`,
-// `gitlab`, or `github`.
-func (e *TypingError) Display(format string, color bool) string {
-	if e == nil || e.handle == nil {
-		return e.Error()
+// Display returns the already rendered diagnostics. Choose TypeCheckFormat
+// and TypeCheckColor on CompileOptions or ReplOptions before checking.
+// The two arguments are retained for source compatibility.
+func (e *TypingError) Display(_ string, _ bool) string {
+	if e == nil {
+		return ""
 	}
-	return e.handle.Display(format, color)
+	return e.Error()
 }
 
 func newError(err *ffi.Error) error {
@@ -99,6 +98,9 @@ func newError(err *ffi.Error) error {
 		}
 	}
 
+	if summary.Version != wireVersion {
+		return fmt.Errorf("unsupported error wire version %d, expected %d", summary.Version, wireVersion)
+	}
 	base := baseError{
 		summary: summary,
 		handle:  err,

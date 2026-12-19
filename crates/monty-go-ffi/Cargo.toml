@@ -17,6 +17,8 @@ name = "monty_go_ffi"
 crate-type = ["cdylib"]
 
 [dependencies]
+tokio = { workspace = true }
+serde_bytes = { workspace = true }
 monty = { workspace = true }
 monty_pool = { workspace = true }
 monty_types = { workspace = true }
@@ -24,11 +26,7 @@ monty_type_checking = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 rmp-serde = { workspace = true }
-postcard = { workspace = true }
 num-bigint = { workspace = true }
-
-[dev-dependencies]
-pretty_assertions = { workspace = true }
 
 [lints]
 workspace = true
