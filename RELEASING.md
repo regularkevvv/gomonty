@@ -55,10 +55,12 @@ make check
 ```
 
 Use `make check-source` and `make check-native` to rerun the two parts.
-After building the native pair, `make check-monty` reruns the standalone
-traceback fixtures from Cargo's pinned Monty checkout through the Go API. This
-also runs in `make check` and Linux amd64 CI. Review the upstream fixture
-format and any new host requirements when updating the pin.
+After building the native pair, run `make check-monty` to execute every
+`test_cases/*.py` file in Cargo's pinned Monty checkout through Go.
+This also runs in `make check` and Linux amd64 CI. On every update, review
+the fixture format, the host in `internal/montytest` and the explicit
+[production runtime expectations](docs/monty-upgrade.md#interpreter-conformance)
+in `scripts/monty-cases.py`. Keep the worker's finite resource limits in place.
 
 The staged manifest has no artifact hashes and refuses downloads. Its
 content digest covers both native crates, the signal patch, toolchain,

@@ -12,9 +12,9 @@
 use std::{collections::BTreeMap, time::Duration};
 
 use monty_types::{
-    CallArgs, ExcType, FileMode, MontyComplex, MontyDate, MontyDateTime, MontyException,
-    MontyFileHandle, MontyObject, MontyTime, MontyTimeDelta, MontyTimeZone, MontyType, MontyUuid,
-    ResourceLimits, SourceRange, StackFrame, TypeCheckingFormat,
+    CallArgs, ExcType, FileMode, ModuleFile, MontyComplex, MontyDate, MontyDateTime,
+    MontyException, MontyFileHandle, MontyObject, MontyTime, MontyTimeDelta, MontyTimeZone,
+    MontyType, MontyUuid, NamedZone, ResourceLimits, SourceRange, StackFrame, TypeCheckingFormat,
     unstable::{self, ClassEq, ClassHash, ClassTypeNode, MontyGraph, MontyNode, NodeId},
 };
 use num_bigint::BigInt;
@@ -63,9 +63,11 @@ pub const WIRE_CALL_RESULT_EXCEPTION: u8 = 1;
 pub const WIRE_CALL_RESULT_PENDING: u8 = 2;
 pub const WIRE_CALL_RESULT_NOT_HANDLED: u8 = 3;
 pub const WIRE_CALL_RESULT_NOT_FOUND: u8 = 4;
+pub const WIRE_CALL_RESULT_MODULE_FILE: u8 = 5;
 
 pub const WIRE_LOOKUP_RESULT_VALUE: u8 = 0;
 pub const WIRE_LOOKUP_RESULT_UNDEFINED: u8 = 1;
+pub const WIRE_LOOKUP_RESULT_EXCEPTION: u8 = 2;
 
 pub const WIRE_PROGRESS_FUNCTION_CALL: u8 = 0;
 pub const WIRE_PROGRESS_NAME_LOOKUP: u8 = 1;
@@ -576,6 +578,10 @@ pub struct WireCompileOptions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub script_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timezone: Option<NamedZone>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub use_system_clock: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inputs: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub type_check: bool,
@@ -632,6 +638,8 @@ impl From<WireResourceLimits> for ResourceLimits {
 pub struct WireStartOptions {
     #[serde(default = "default_wire_version")]
     pub version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub inputs: BTreeMap<String, WireValue>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -644,6 +652,10 @@ pub struct WireReplOptions {
     pub version: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub script_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timezone: Option<NamedZone>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub use_system_clock: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limits: Option<WireResourceLimits>,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -662,6 +674,8 @@ pub struct WireReplOptions {
 pub struct WireFeedOptions {
     #[serde(default = "default_wire_version")]
     pub version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub inputs: BTreeMap<String, WireValue>,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -678,6 +692,8 @@ pub struct WirePrint {
 pub struct WireCallResult {
     pub kind: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub module_file: Option<ModuleFile>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value: Option<WireValue>,
     #[serde(default, skip_serializing_if = "String::is_empty", rename = "exc_type")]
     pub exc_type: String,
@@ -690,6 +706,10 @@ pub struct WireLookupResult {
     pub kind: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value: Option<WireValue>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub exc_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arg: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

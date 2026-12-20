@@ -1,6 +1,7 @@
 package monty
 
 import (
+	"errors"
 	"time"
 
 	"github.com/vmihailenco/msgpack/v5"
@@ -53,11 +54,13 @@ const (
 	wireCallResultPending
 	wireCallResultNotHandled
 	wireCallResultNotFound
+	wireCallResultModuleFile
 )
 
 const (
 	wireLookupResultValue uint8 = iota
 	wireLookupResultUndefined
+	wireLookupResultException
 )
 
 const (
@@ -68,6 +71,8 @@ const (
 )
 
 type wireCompileOptions struct {
+	UseSystemClock           bool     `msgpack:"use_system_clock,omitempty"`
+	TimeZone                 string   `msgpack:"timezone,omitempty"`
 	Version                  uint32   `msgpack:"version"`
 	ScriptName               *string  `msgpack:"script_name,omitempty"`
 	Inputs                   []string `msgpack:"inputs,omitempty"`
@@ -91,12 +96,15 @@ type wireResourceLimits struct {
 }
 
 type wireStartOptions struct {
-	Version uint32               `msgpack:"version"`
-	Inputs  map[string]wireValue `msgpack:"inputs,omitempty"`
-	Limits  *wireResourceLimits  `msgpack:"limits,omitempty"`
+	WorkingDirectory string               `msgpack:"cwd,omitempty"`
+	Version          uint32               `msgpack:"version"`
+	Inputs           map[string]wireValue `msgpack:"inputs,omitempty"`
+	Limits           *wireResourceLimits  `msgpack:"limits,omitempty"`
 }
 
 type wireReplOptions struct {
+	UseSystemClock           bool                `msgpack:"use_system_clock,omitempty"`
+	TimeZone                 string              `msgpack:"timezone,omitempty"`
 	Version                  uint32              `msgpack:"version"`
 	ScriptName               *string             `msgpack:"script_name,omitempty"`
 	Limits                   *wireResourceLimits `msgpack:"limits,omitempty"`
@@ -108,9 +116,10 @@ type wireReplOptions struct {
 }
 
 type wireFeedOptions struct {
-	Version       uint32               `msgpack:"version"`
-	Inputs        map[string]wireValue `msgpack:"inputs,omitempty"`
-	SkipTypeCheck bool                 `msgpack:"skip_type_check,omitempty"`
+	WorkingDirectory string               `msgpack:"cwd,omitempty"`
+	Version          uint32               `msgpack:"version"`
+	Inputs           map[string]wireValue `msgpack:"inputs,omitempty"`
+	SkipTypeCheck    bool                 `msgpack:"skip_type_check,omitempty"`
 }
 
 const (
@@ -124,15 +133,18 @@ type wirePrint struct {
 }
 
 type wireCallResult struct {
-	Kind  uint8      `msgpack:"kind"`
-	Value *wireValue `msgpack:"value,omitempty"`
-	Type  string     `msgpack:"exc_type,omitempty"`
-	Arg   *string    `msgpack:"arg,omitempty"`
+	ModuleFile *ModuleFile `msgpack:"module_file,omitempty"`
+	Kind       uint8       `msgpack:"kind"`
+	Value      *wireValue  `msgpack:"value,omitempty"`
+	Type       string      `msgpack:"exc_type,omitempty"`
+	Arg        *string     `msgpack:"arg,omitempty"`
 }
 
 type wireLookupResult struct {
 	Kind  uint8      `msgpack:"kind"`
 	Value *wireValue `msgpack:"value,omitempty"`
+	Type  string     `msgpack:"exc_type,omitempty"`
+	Arg   *string    `msgpack:"arg,omitempty"`
 }
 
 type wireFutureResults struct {
@@ -168,6 +180,8 @@ func unmarshalWire(data []byte, target any) error {
 
 func newWireCompileOptions(opts CompileOptions) wireCompileOptions {
 	return wireCompileOptions{
+		UseSystemClock:           opts.UseSystemClock,
+		TimeZone:                 opts.TimeZone,
 		Version:                  wireVersion,
 		ScriptName:               optionalString(opts.ScriptName),
 		Inputs:                   opts.Inputs,
@@ -185,14 +199,17 @@ func newWireStartOptions(opts StartOptions, receivers receiverRegistry) (wireSta
 		return wireStartOptions{}, err
 	}
 	return wireStartOptions{
-		Version: wireVersion,
-		Inputs:  inputs,
-		Limits:  newWireResourceLimits(opts.Limits),
+		WorkingDirectory: opts.WorkingDirectory,
+		Version:          wireVersion,
+		Inputs:           inputs,
+		Limits:           newWireResourceLimits(opts.Limits),
 	}, nil
 }
 
 func newWireReplOptions(opts ReplOptions) wireReplOptions {
 	return wireReplOptions{
+		UseSystemClock:           opts.UseSystemClock,
+		TimeZone:                 opts.TimeZone,
 		Version:                  wireVersion,
 		ScriptName:               optionalString(opts.ScriptName),
 		Limits:                   newWireResourceLimits(opts.Limits),
@@ -210,14 +227,17 @@ func newWireFeedOptions(opts FeedStartOptions, receivers receiverRegistry) (wire
 		return wireFeedOptions{}, err
 	}
 	return wireFeedOptions{
-		Version:       wireVersion,
-		Inputs:        inputs,
-		SkipTypeCheck: opts.SkipTypeCheck,
+		WorkingDirectory: opts.WorkingDirectory,
+		Version:          wireVersion,
+		Inputs:           inputs,
+		SkipTypeCheck:    opts.SkipTypeCheck,
 	}, nil
 }
 
 func newWireCallResult(result Result, receivers receiverRegistry) (wireCallResult, error) {
 	switch {
+	case result.kind == resultKindModuleFile:
+		return wireCallResult{Kind: wireCallResultModuleFile, ModuleFile: result.moduleFile}, nil
 	case result.kind == resultKindNotFound:
 		return wireCallResult{Kind: wireCallResultNotFound}, nil
 	case result.IsNotHandled():
@@ -243,20 +263,35 @@ func newWireCallResult(result Result, receivers receiverRegistry) (wireCallResul
 	}
 }
 
-func newWireLookupResult(value Value, receivers receiverRegistry) (wireLookupResult, error) {
-	wireValue, err := receivers.encode(value)
-	if err != nil {
-		return wireLookupResult{}, err
+func lookupPayload(result Result, receivers receiverRegistry) ([]byte, error) {
+	if result.kind == resultKindModuleFile {
+		return nil, errors.New("name lookup cannot return a module file")
 	}
-	return wireLookupResult{
+	if result.IsNotHandled() {
+		return marshalWire(wireLookupResult{Kind: wireLookupResultUndefined})
+	}
+	if result.IsPending() {
+		return nil, errors.New("name lookup cannot return a pending result")
+	}
+	if exception, ok := result.Raised(); ok {
+		return marshalWire(wireLookupResult{Kind: wireLookupResultException, Type: exception.Type, Arg: exception.Arg})
+	}
+	wireValue, err := receivers.encode(result.Value())
+	if err != nil {
+		return nil, err
+	}
+	return marshalWire(wireLookupResult{
 		Kind:  wireLookupResultValue,
 		Value: &wireValue,
-	}, nil
+	})
 }
 
 func newWireFutureResults(results map[uint32]Result, receivers receiverRegistry) (wireFutureResults, error) {
 	wireResults := make(map[uint32]wireCallResult, len(results))
 	for callID, result := range results {
+		if result.kind != resultKindReturn && result.kind != resultKindException {
+			return wireFutureResults{}, errors.New("a future must resolve to a value or exception")
+		}
 		wireResult, err := newWireCallResult(result, receivers)
 		if err != nil {
 			return wireFutureResults{}, err

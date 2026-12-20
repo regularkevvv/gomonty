@@ -30,15 +30,16 @@ use monty_pool::{
 use monty_type_checking::{SourceFile, TypeChecker};
 use monty_types::{
     AssertMessageAnnotations, CompileOptions as MontyCompileOptions, DateTimeSource, ExcType,
-    MontyException, MontyObject, OsPolicy, PrintStream, TypeCheckingConfig,
+    MontyException, MontyObject, NameLookupResult, OsPolicy, PrintStream, SandboxTimeZone,
+    TypeCheckingConfig,
 };
 use wire::{
     WIRE_CALL_RESULT_EXCEPTION, WIRE_CALL_RESULT_PENDING, WIRE_CALL_RESULT_RETURN,
-    WIRE_LOOKUP_RESULT_UNDEFINED, WIRE_LOOKUP_RESULT_VALUE, WIRE_PRINT_STDERR, WIRE_PRINT_STDOUT,
-    WIRE_PROGRESS_COMPLETE, WIRE_PROGRESS_FUNCTION_CALL, WIRE_PROGRESS_FUTURE,
-    WIRE_PROGRESS_NAME_LOOKUP, WireCallResult, WireCompileOptions, WireErrorSummary,
-    WireFeedOptions, WireFutureResults, WireLookupResult, WirePrint, WireProgressPayload,
-    WireReplOptions, WireStartOptions, WireValue,
+    WIRE_LOOKUP_RESULT_EXCEPTION, WIRE_LOOKUP_RESULT_UNDEFINED, WIRE_LOOKUP_RESULT_VALUE,
+    WIRE_PRINT_STDERR, WIRE_PRINT_STDOUT, WIRE_PROGRESS_COMPLETE, WIRE_PROGRESS_FUNCTION_CALL,
+    WIRE_PROGRESS_FUTURE, WIRE_PROGRESS_NAME_LOOKUP, WireCallResult, WireCompileOptions,
+    WireErrorSummary, WireFeedOptions, WireFutureResults, WireLookupResult, WirePrint,
+    WireProgressPayload, WireReplOptions, WireStartOptions, WireValue,
 };
 
 // Version 2 uses Monty's graph values and the protocol-9 snapshot format.
@@ -608,9 +609,18 @@ fn repl_config(options: &WireReplOptions) -> ReplConfig {
             AssertMessageAnnotations::default,
             AssertMessageAnnotations::from_max_bytes,
         ),
-        // The Go OS callback has always owned date.today and datetime.now.
+        // Existing callers provide their clock through the Go OS handler.
+        // A named zone needs a synchronous clock to set time.tzname at import.
         os_policy: OsPolicy {
-            datetime: DateTimeSource::CallHost,
+            datetime: if options.use_system_clock {
+                DateTimeSource::System
+            } else {
+                DateTimeSource::CallHost
+            },
+            timezone: options
+                .timezone
+                .clone()
+                .map_or_else(SandboxTimeZone::utc, SandboxTimeZone::Named),
             ..OsPolicy::default()
         },
         ..ReplConfig::default()
@@ -763,19 +773,27 @@ fn decode_call_result(result: WireCallResult) -> Result<ResumeValue, FfiError> {
         WIRE_CALL_RESULT_PENDING => Ok(ResumeValue::Future),
         wire::WIRE_CALL_RESULT_NOT_HANDLED => Ok(ResumeValue::NotHandled),
         wire::WIRE_CALL_RESULT_NOT_FOUND => Ok(ResumeValue::NotFound),
+        wire::WIRE_CALL_RESULT_MODULE_FILE => result
+            .module_file
+            .map(ResumeValue::ModuleFile)
+            .ok_or_else(|| FfiError::Api("missing module file".to_owned())),
         other => Err(FfiError::Api(format!("unknown call result kind: {other}"))),
     }
 }
 
-fn decode_lookup_result(result: WireLookupResult) -> Result<Option<MontyObject>, FfiError> {
+fn decode_lookup_result(result: WireLookupResult) -> Result<NameLookupResult, FfiError> {
     match result.kind {
         WIRE_LOOKUP_RESULT_VALUE => result
             .value
             .ok_or_else(|| FfiError::Api("missing lookup value".to_owned()))?
             .into_monty()
-            .map(Some)
+            .map(NameLookupResult::Value)
             .map_err(FfiError::Api),
-        WIRE_LOOKUP_RESULT_UNDEFINED => Ok(None),
+        WIRE_LOOKUP_RESULT_UNDEFINED => Ok(NameLookupResult::Undefined),
+        WIRE_LOOKUP_RESULT_EXCEPTION => Ok(NameLookupResult::Error(MontyException::new(
+            parse_exc_type(&result.exc_type)?,
+            result.arg,
+        ))),
         other => Err(FfiError::Api(format!(
             "unknown lookup result kind: {other}"
         ))),
@@ -869,6 +887,8 @@ fn start_runner(
     let repl_options = WireReplOptions {
         version: wire::WIRE_VERSION,
         script_name: runner.options.script_name.clone(),
+        timezone: runner.options.timezone.clone(),
+        use_system_clock: runner.options.use_system_clock,
         limits: options.limits,
         type_check: runner.options.type_check,
         type_check_stubs: runner.options.type_check_stubs.clone(),
@@ -881,10 +901,11 @@ fn start_runner(
         Err(error) => return Err((error.into(), Vec::new())),
     };
     let mut prints = Vec::new();
-    let event = wait_for(checkout.feed(
+    let event = wait_for(checkout.feed_with_cwd(
         &runner.code,
         inputs,
         Vec::new(),
+        options.cwd.as_deref(),
         false,
         &mut on_print_sync(|stream, text| collect_print(&mut prints, stream, text)),
     ));
@@ -946,10 +967,11 @@ fn feed_repl(
     } = session;
     let rollback = checkpoint;
     let mut prints = Vec::new();
-    let event = wait_for(checkout.feed(
+    let event = wait_for(checkout.feed_with_cwd(
         code,
         inputs,
         Vec::new(),
+        options.cwd.as_deref(),
         options.skip_type_check,
         &mut on_print_sync(|stream, text| collect_print(&mut prints, stream, text)),
     ));
@@ -1934,6 +1956,25 @@ pub extern "C" fn monty_go_progress_resume_futures(
         // SAFETY: caller owns the out pointer.
         unsafe { *out = result };
     }
+}
+
+#[test]
+fn malformed_host_responses_are_rejected() {
+    assert!(
+        decode_lookup_result(WireLookupResult {
+            kind: WIRE_LOOKUP_RESULT_EXCEPTION,
+            exc_type: "UnknownHostError".to_owned(),
+            ..WireLookupResult::default()
+        })
+        .is_err()
+    );
+    assert!(
+        decode_call_result(WireCallResult {
+            kind: wire::WIRE_CALL_RESULT_MODULE_FILE,
+            ..WireCallResult::default()
+        })
+        .is_err()
+    );
 }
 
 #[test]

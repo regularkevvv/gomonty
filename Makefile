@@ -20,10 +20,13 @@ check-monty:
 	@set -eu; \
 	host="$$(rustc -vV | awk '/^host:/ {print $$2}')"; \
 	manifest="$$(cargo metadata --locked --format-version=1 --filter-platform "$$host" | jq -er '.packages[] | select(.name == "monty") | .manifest_path')"; \
-	traces="$$(mktemp)"; trap 'rm -f "$$traces"' EXIT; \
+	cases="$$(dirname "$$manifest")/test_cases"; \
+	tmp="$$(mktemp -d)"; trap 'rm -f "$$tmp/traces" "$$tmp/fixtures"; rmdir "$$tmp"' EXIT; \
 	CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 cargo run --locked --quiet \
-		-p monty-go-ffi --example monty_tracebacks -- "$$(dirname "$$manifest")/test_cases" > "$$traces"; \
-	GOMONTY_TEST_MONTY_TRACES="$$traces" CGO_ENABLED=0 go test -count=1 -run '^TestMontyTracebacks$$' .
+		-p monty-go-ffi --example monty_tracebacks -- "$$cases" > "$$tmp/traces"; \
+	python3 scripts/monty-cases.py "$$cases" "$$tmp/traces" > "$$tmp/fixtures"; \
+	GOMONTY_TEST_MONTY_TRACES="$$tmp/traces" GOMONTY_TEST_FIXTURES="$$tmp/fixtures" \
+		CGO_ENABLED=0 go test -count=1 -run '^TestMonty(Tracebacks|Fixtures)$$' . ./internal/montytest
 
 refresh-monty:
 	@test -n "$(MONTY_REV)" || { echo "Pass MONTY_REV=<reviewed 40-character SHA>"; exit 1; }

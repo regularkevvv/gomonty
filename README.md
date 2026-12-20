@@ -227,6 +227,8 @@ The native runner fuzzers require a prepared native runtime and run with
 ## Maintenance
 
 Run `make check` to exercise the source checks and a locally built runtime.
+It includes `make check-monty`, which runs the pinned interpreter's
+[899 programs](docs/monty-upgrade.md#interpreter-conformance) through Go.
 For a native source change, stage a distinct build number before checking.
 Use `make monty-status` to compare the pin with upstream main without changing
 dependencies. The [maintainer guide](RELEASING.md) covers the complete
