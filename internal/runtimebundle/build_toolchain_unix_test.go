@@ -14,10 +14,10 @@ func TestBuildRejectsWrongRustVersionBeforeCreatingCargoTarget(t *testing.T) {
 	manifest, target, root := currentBuildInputs(t)
 	bin := t.TempDir()
 	writeTool(t, bin, "rustc", `
-if [ "$RUSTUP_TOOLCHAIN" != "1.95.0" ]; then exit 91; fi
+if [ "$RUSTUP_TOOLCHAIN" != "`+manifest.RustToolchain+`" ]; then exit 91; fi
 printf '%s\n' 'rustc 1.94.0 (wrong)' 'release: 1.94.0' 'host: test-host'
 `)
-	writeTool(t, bin, "cargo", `printf '%s\n' 'cargo 1.95.0 (test)'`)
+	writeTool(t, bin, "cargo", `printf '%s\n' 'cargo `+manifest.RustToolchain+` (test)'`)
 	t.Setenv("PATH", bin)
 	t.Setenv("RUSTUP_TOOLCHAIN", "nightly")
 	targetDirectory := filepath.Join(t.TempDir(), "must-not-be-created")
@@ -37,12 +37,12 @@ func TestBuildRejectsMissingRustTargetBeforeCreatingCargoTarget(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "missing-target")
 	writeTool(t, bin, "rustc", `
 if [ "$1" = "--version" ]; then
-  printf '%s\n' 'rustc 1.95.0 (test)' 'release: 1.95.0' 'host: test-host'
+  printf '%s\n' 'rustc `+manifest.RustToolchain+` (test)' 'release: `+manifest.RustToolchain+`' 'host: test-host'
 else
   printf '%s\n' '`+missing+`'
 fi
 `)
-	writeTool(t, bin, "cargo", `printf '%s\n' 'cargo 1.95.0 (test)'`)
+	writeTool(t, bin, "cargo", `printf '%s\n' 'cargo `+manifest.RustToolchain+` (test)'`)
 	t.Setenv("PATH", bin)
 	targetDirectory := filepath.Join(t.TempDir(), "must-not-be-created")
 	t.Setenv("CARGO_TARGET_DIR", targetDirectory)

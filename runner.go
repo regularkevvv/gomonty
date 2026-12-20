@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/regularkevvv/gomonty/internal/ffi"
 )
@@ -40,12 +41,18 @@ type Snapshot struct {
 	CallID       uint32
 	IsOSFunction bool
 	IsMethodCall bool
+	ObjectID     string
+	// SystemSleep is the worker-requested, capped delay or nil for ordinary calls.
+	SystemSleep *time.Duration
+	// AllowEagerAwait reports whether the caller may await a result before resuming.
+	AllowEagerAwait bool
 }
 
 // NameLookupSnapshot is a paused unresolved-name lookup.
 type NameLookupSnapshot struct {
 	progressBase
 	VariableName string
+	ObjectID     string
 }
 
 // FutureSnapshot is a paused future-resolution state.
@@ -67,9 +74,10 @@ type runnerState struct {
 }
 
 type replState struct {
-	mu       sync.Mutex
-	handle   *ffi.Repl
-	inFlight bool
+	receivers receiverRegistry
+	mu        sync.Mutex
+	handle    *ffi.Repl
+	inFlight  bool
 }
 
 type progressState struct {
@@ -79,9 +87,8 @@ type progressState struct {
 }
 
 type progressBase struct {
-	state      *progressState
-	scriptName string
-	isRepl     bool
+	state    *progressState
+	Position SourceRange
 }
 
 // Close releases the native runner handle. It is safe to call more than once.
@@ -116,6 +123,7 @@ func (r *Repl) Close() error {
 	}
 	handle := r.state.handle
 	r.state.handle = nil
+	clear(r.state.receivers)
 	r.state.mu.Unlock()
 	if handle != nil {
 		handle.Close()
@@ -163,7 +171,7 @@ func LoadSnapshot(data []byte) (Progress, error) {
 // owning REPL. The REPL remains single-flight until the snapshot completes or
 // is abandoned.
 func LoadReplSnapshot(data []byte) (Progress, *Repl, error) {
-	owner := &Repl{state: &replState{inFlight: true}}
+	owner := &Repl{state: &replState{receivers: make(receiverRegistry), inFlight: true}}
 	result := ffi.LoadProgress(data)
 	if result.Error != nil {
 		return nil, nil, newError(result.Error)
@@ -188,7 +196,7 @@ func NewRepl(opts ReplOptions) (*Repl, error) {
 		return nil, newError(result.Error)
 	}
 	return &Repl{
-		state: &replState{handle: result.Repl},
+		state: &replState{receivers: make(receiverRegistry), handle: result.Repl},
 	}, nil
 }
 
@@ -199,7 +207,7 @@ func LoadRepl(data []byte) (*Repl, error) {
 		return nil, newError(result.Error)
 	}
 	return &Repl{
-		state: &replState{handle: result.Repl},
+		state: &replState{receivers: make(receiverRegistry), handle: result.Repl},
 	}, nil
 }
 
@@ -234,10 +242,10 @@ func (r *Runner) TypeCheck(prefix string) error {
 
 // Start begins low-level runner execution.
 func (r *Runner) Start(ctx context.Context, opts StartOptions) (Progress, error) {
-	return r.start(ctx, opts, nil)
+	return r.start(ctx, opts, nil, nil)
 }
 
-func (r *Runner) start(ctx context.Context, opts StartOptions, print PrintCallback) (Progress, error) {
+func (r *Runner) start(ctx context.Context, opts StartOptions, print PrintCallback, receivers receiverRegistry) (Progress, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -247,7 +255,7 @@ func (r *Runner) start(ctx context.Context, opts StartOptions, print PrintCallba
 	}
 	defer release()
 
-	wireOptions, err := newWireStartOptions(opts)
+	wireOptions, err := newWireStartOptions(opts, receivers)
 	if err != nil {
 		return nil, err
 	}
@@ -263,14 +271,16 @@ func (r *Runner) start(ctx context.Context, opts StartOptions, print PrintCallba
 
 // Run executes the runner through the high-level host callback loop.
 func (r *Runner) Run(ctx context.Context, opts RunOptions) (Value, error) {
+	receivers := make(receiverRegistry)
 	progress, err := r.start(ctx, StartOptions{
 		Inputs: opts.Inputs,
 		Limits: opts.Limits,
-	}, opts.Print)
+	}, opts.Print, receivers)
 	if err != nil {
 		return Value{}, err
 	}
 	return dispatchLoop(ctx, progress, dispatchConfig{
+		receivers: receivers,
 		functions: opts.Functions,
 		os:        opts.OS,
 		print:     opts.Print,
@@ -320,7 +330,7 @@ func (r *Repl) feedStart(ctx context.Context, code string, opts FeedStartOptions
 		return nil, err
 	}
 
-	wireOptions, err := newWireFeedOptions(opts)
+	wireOptions, err := newWireFeedOptions(opts, r.state.receivers)
 	if err != nil {
 		r.state.restore(handle)
 		return nil, err
@@ -351,6 +361,7 @@ func (r *Repl) FeedRun(ctx context.Context, code string, opts FeedOptions) (Valu
 		return Value{}, err
 	}
 	return dispatchLoop(ctx, progress, dispatchConfig{
+		receivers: r.state.receivers,
 		functions: opts.Functions,
 		os:        opts.OS,
 		print:     opts.Print,
@@ -374,7 +385,7 @@ func (s *FutureSnapshot) Dump() ([]byte, error) {
 
 // ResumeReturn resumes a function or OS snapshot with a return value.
 func (s *Snapshot) ResumeReturn(ctx context.Context, value Value) (Progress, error) {
-	wireResult, err := newWireCallResult(Return(value))
+	wireResult, err := newWireCallResult(Return(value), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -388,12 +399,37 @@ func (s *Snapshot) ResumeReturn(ctx context.Context, value Value) (Progress, err
 
 // ResumeException resumes a function or OS snapshot by raising an exception.
 func (s *Snapshot) ResumeException(ctx context.Context, exception Exception) (Progress, error) {
-	wireResult, err := newWireCallResult(Raise(exception))
+	wireResult, err := newWireCallResult(Raise(exception), nil)
 	if err != nil {
 		return nil, err
 	}
 
 	payload, err := marshalWire(wireResult)
+	if err != nil {
+		return nil, err
+	}
+	return s.progressBase.resumeCall(ctx, payload, nil)
+}
+
+// ResumeNotFound reports an unknown external function to Monty. The
+// interpreter raises NameError at the original call site.
+func (s *Snapshot) ResumeNotFound(ctx context.Context) (Progress, error) {
+	if s.IsOSFunction || s.IsMethodCall {
+		return nil, errors.New("only external function names can be unresolved")
+	}
+	payload, err := marshalWire(wireCallResult{Kind: wireCallResultNotFound})
+	if err != nil {
+		return nil, err
+	}
+	return s.progressBase.resumeCall(ctx, payload, nil)
+}
+
+// ResumeNotHandled lets the sandbox apply the OS operation's default behavior.
+func (s *Snapshot) ResumeNotHandled(ctx context.Context) (Progress, error) {
+	if !s.IsOSFunction {
+		return nil, errors.New("only OS calls can be declined")
+	}
+	payload, err := marshalWire(wireCallResult{Kind: wireCallResultNotHandled})
 	if err != nil {
 		return nil, err
 	}
@@ -411,7 +447,7 @@ func (s *Snapshot) ResumePending(ctx context.Context) (Progress, error) {
 
 // ResumeValue resumes a name lookup with a resolved value.
 func (s *NameLookupSnapshot) ResumeValue(ctx context.Context, value Value) (Progress, error) {
-	wireResult, err := newWireLookupResult(value)
+	wireResult, err := newWireLookupResult(value, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -457,7 +493,7 @@ func (s *FutureSnapshot) WorkerPID() (int, bool) {
 
 // ResumeResults resumes a future snapshot with zero or more resolved call IDs.
 func (s *FutureSnapshot) ResumeResults(ctx context.Context, results map[uint32]Result) (Progress, error) {
-	wireResults, err := newWireFutureResults(results)
+	wireResults, err := newWireFutureResults(results, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -562,6 +598,19 @@ func (b *progressBase) resumeFutures(ctx context.Context, payload []byte, print 
 	return consumeOpResult(handle.ResumeFutures(payload), owner, print)
 }
 
+// Close abandons a suspended call, releases its checkout and restores the
+// owning REPL to its pre-feed state. Closing a consumed snapshot is harmless.
+func (b *progressBase) Close() error {
+	if b == nil || b.state == nil {
+		return nil
+	}
+	err := b.restoreOwner()
+	if errors.Is(err, ErrClosed) {
+		return nil
+	}
+	return err
+}
+
 func (b *progressBase) restoreOwner() error {
 	handle, owner, err := b.state.take()
 	if err != nil {
@@ -597,8 +646,9 @@ func (s *replState) borrow() (*ffi.Repl, func(), error) {
 		return nil, nil, ErrConcurrentUse
 	}
 	if s.handle == nil {
+		inFlight := s.inFlight
 		s.mu.Unlock()
-		if s.inFlight {
+		if inFlight {
 			return nil, nil, ErrConcurrentUse
 		}
 		return nil, nil, ErrClosed
@@ -639,6 +689,7 @@ func (s *replState) clear() {
 	s.mu.Lock()
 	old := s.handle
 	s.handle = nil
+	clear(s.receivers)
 	s.inFlight = false
 	s.mu.Unlock()
 	if old != nil {
@@ -744,54 +795,15 @@ func progressFromResult(handle *ffi.Progress, payload []byte, owner *replState) 
 		return nil, fmt.Errorf("invalid progress payload: %w", err)
 	}
 
-	state := &progressState{
-		handle: handle,
-		owner:  owner,
-	}
-	base := progressBase{
-		state:      state,
-		scriptName: desc.ScriptName,
-		isRepl:     desc.IsRepl,
+	if desc.Version != wireVersion {
+		handle.Close()
+		if owner != nil {
+			owner.clear()
+		}
+		return nil, fmt.Errorf("unsupported progress wire version %d, expected %d", desc.Version, wireVersion)
 	}
 
-	switch desc.Variant {
-	case wireProgressFunctionCall:
-		args, err := valuesFromWire(desc.Args)
-		if err != nil {
-			handle.Close()
-			if owner != nil {
-				owner.clear()
-			}
-			return nil, err
-		}
-		kwargs, err := dictFromWirePairs(desc.Kwargs)
-		if err != nil {
-			handle.Close()
-			if owner != nil {
-				owner.clear()
-			}
-			return nil, err
-		}
-		return &Snapshot{
-			progressBase: base,
-			FunctionName: desc.FunctionName,
-			Args:         args,
-			Kwargs:       kwargs,
-			CallID:       desc.CallID,
-			IsOSFunction: desc.IsOSFunction,
-			IsMethodCall: desc.IsMethodCall,
-		}, nil
-	case wireProgressNameLookup:
-		return &NameLookupSnapshot{
-			progressBase: base,
-			VariableName: desc.VariableName,
-		}, nil
-	case wireProgressFuture:
-		return &FutureSnapshot{
-			progressBase:   base,
-			pendingCallIDs: append([]uint32(nil), desc.PendingCallIDs...),
-		}, nil
-	case wireProgressComplete:
+	if desc.Variant == wireProgressComplete {
 		if desc.Output == nil {
 			handle.Close()
 			if owner != nil {
@@ -810,7 +822,6 @@ func progressFromResult(handle *ffi.Progress, payload []byte, owner *replState) 
 		if owner != nil {
 			result := handle.TakeRepl()
 			handle.Close()
-			state.handle = nil
 			if result.Error != nil {
 				owner.clear()
 				return nil, newError(result.Error)
@@ -818,12 +829,50 @@ func progressFromResult(handle *ffi.Progress, payload []byte, owner *replState) 
 			owner.restore(result.Repl)
 		} else {
 			handle.Close()
-			state.handle = nil
 		}
 		return &Complete{
 			Output:     output,
 			ScriptName: desc.ScriptName,
 			IsRepl:     desc.IsRepl,
+		}, nil
+	}
+	base := progressBase{
+		state:    &progressState{handle: handle, owner: owner},
+		Position: desc.Position,
+	}
+
+	switch desc.Variant {
+	case wireProgressFunctionCall:
+		args, kwargs, err := desc.Call.toPublic()
+		if err != nil {
+			handle.Close()
+			if owner != nil {
+				owner.clear()
+			}
+			return nil, err
+		}
+		return &Snapshot{
+			progressBase:    base,
+			FunctionName:    desc.FunctionName,
+			Args:            args,
+			Kwargs:          kwargs,
+			CallID:          desc.CallID,
+			IsOSFunction:    desc.IsOSFunction,
+			IsMethodCall:    desc.ObjectID != "",
+			ObjectID:        desc.ObjectID,
+			SystemSleep:     desc.SleepNS,
+			AllowEagerAwait: desc.AllowEagerAwait,
+		}, nil
+	case wireProgressNameLookup:
+		return &NameLookupSnapshot{
+			progressBase: base,
+			VariableName: desc.VariableName,
+			ObjectID:     desc.ObjectID,
+		}, nil
+	case wireProgressFuture:
+		return &FutureSnapshot{
+			progressBase:   base,
+			pendingCallIDs: append([]uint32(nil), desc.PendingCallIDs...),
 		}, nil
 	default:
 		handle.Close()

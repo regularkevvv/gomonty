@@ -1,26 +1,57 @@
-.PHONY: runtime-release-check runtime-release-pr publish-runtime release publish-release
+REPO := regularkevvv/gomonty
+REVISION ?= 1
+export CARGO_TARGET_DIR ?= $(CURDIR)/target
+
+.PHONY: check check-source check-native check-monty refresh-monty stage-runtime runtime-release-check runtime-release-prep import-runtime publish-runtime
+
+check: check-source check-native
+
+check-source:
+	bash scripts/check-source.sh
+
+check-native:
+	go run ./cmd/gomonty prepare build --source . --json
+	CGO_ENABLED=0 go test -count=1 ./...
+	go test -race -count=1 ./...
+	cd examples && CGO_ENABLED=0 go run ./cmd/example
+	$(MAKE) check-monty
+
+check-monty:
+	@set -eu; \
+	host="$$(rustc -vV | awk '/^host:/ {print $$2}')"; \
+	manifest="$$(cargo metadata --locked --format-version=1 --filter-platform "$$host" | jq -er '.packages[] | select(.name == "monty") | .manifest_path')"; \
+	traces="$$(mktemp)"; trap 'rm -f "$$traces"' EXIT; \
+	CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 cargo run --locked --quiet \
+		-p monty-go-ffi --example monty_tracebacks -- "$$(dirname "$$manifest")/test_cases" > "$$traces"; \
+	GOMONTY_TEST_MONTY_TRACES="$$traces" CGO_ENABLED=0 go test -count=1 -run '^TestMontyTracebacks$$' .
+
+refresh-monty:
+	@test -n "$(MONTY_REV)" || { echo "Pass MONTY_REV=<reviewed 40-character SHA>"; exit 1; }
+	python3 scripts/refresh-runtime.py --rev "$(MONTY_REV)" --revision "$(REVISION)"
+
+stage-runtime:
+	python3 scripts/refresh-runtime.py --revision "$(REVISION)"
 
 runtime-release-check:
-	@command -v gh >/dev/null 2>&1 || { echo "gh is required"; exit 1; }
-	@gh auth status >/dev/null
-	@gh workflow run verify.yml --ref "$$(git branch --show-current)"
-	@echo "Triggered native verification and a build-and-assemble proof without opening a PR."
+	gh workflow run verify.yml --repo $(REPO) --ref "$$(git branch --show-current)"
 
-runtime-release-pr:
-	@command -v gh >/dev/null 2>&1 || { echo "gh is required"; exit 1; }
-	@gh auth status >/dev/null
-	@test "$$(git branch --show-current)" = main || { echo "runtime-release-pr must be dispatched from main"; exit 1; }
-	@gh workflow run release-prep.yml --ref main -f open_pr=true
-	@echo "Triggered the runtime release-prep workflow; its PR records the promotion run ID."
+runtime-release-prep:
+	gh workflow run release-prep.yml --repo $(REPO) --ref main
+
+import-runtime:
+	bash scripts/import-runtime.sh "$(PREP_RUN_ID)"
 
 publish-runtime:
-	@command -v gh >/dev/null 2>&1 || { echo "gh is required"; exit 1; }
-	@gh auth status >/dev/null
-	@[ -n "$(PREP_RUN_ID)" ] || { echo "PREP_RUN_ID is required"; exit 1; }
-	@gh workflow run release.yml --ref main -f prep_run_id="$(PREP_RUN_ID)"
-	@echo "Triggered exact-byte runtime promotion from workflow run $(PREP_RUN_ID)."
+	@test -n "$(PREP_RUN_ID)" || { echo "PREP_RUN_ID is required"; exit 1; }
+	gh workflow run release.yml --repo $(REPO) --ref main -f prep_run_id="$(PREP_RUN_ID)"
 
-# Compatibility names from the previous binary-in-Git release flow.
-release: runtime-release-pr
+.PHONY: monty-status verify-module
+monty-status:
+	@set -e; \
+	pin="$$(jq -er .monty_commit internal/runtimebundle/manifests/current.json)"; \
+	head="$$(gh api repos/pydantic/monty/commits/main --jq .sha)"; \
+	printf 'Pinned %s\nMain   %s\n' "$$pin" "$$head"; \
+	gh api "repos/pydantic/monty/compare/$$pin...$$head" --jq '{status, ahead_by, behind_by, html_url}'
 
-publish-release: publish-runtime
+verify-module:
+	bash scripts/verify-module.sh "$(VERSION)"

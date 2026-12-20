@@ -64,6 +64,7 @@ func GenerateReleaseAssets(manifest Manifest, inputRoot, outputRoot string) (Man
 			return Manifest{}, fmt.Errorf("hash release archive: %w", err)
 		}
 	}
+	manifest.BuildOnly = false
 	manifest.digest = ""
 	if err := manifest.Validate(); err != nil {
 		return Manifest{}, fmt.Errorf("validate generated runtime manifest: %w", err)
@@ -86,6 +87,12 @@ func WriteManifest(path string, manifest Manifest) error {
 
 // VerifyReleaseAssets proves that exact release bytes match a manifest.
 func VerifyReleaseAssets(manifest Manifest, assetRoot string) error {
+	if manifest.BuildOnly {
+		return fmt.Errorf("%w: cannot publish a build-only runtime", ErrIntegrity)
+	}
+	if err := manifest.Validate(); err != nil {
+		return err
+	}
 	allowed := make(map[string]struct{}, len(manifest.Targets))
 	for _, target := range manifest.Targets {
 		allowed[target.Asset] = struct{}{}

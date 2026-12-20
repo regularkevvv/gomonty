@@ -1,35 +1,34 @@
 # gomonty
 
-`gomonty` is an experimental fork of
-[ewhauser/gomonty](https://github.com/ewhauser/gomonty) providing Go bindings to
-[Monty](https://github.com/pydantic/monty). The Go package keeps the compatible
-package name `monty`, while the Rust boundary is mapped to Monty's current
-subprocess architecture through pinned Cargo git dependencies.
+[![verify](https://github.com/regularkevvv/gomonty/actions/workflows/verify.yml/badge.svg?branch=main)](https://github.com/regularkevvv/gomonty/actions/workflows/verify.yml)
+[![Go reference](https://pkg.go.dev/badge/github.com/regularkevvv/gomonty.svg)](https://pkg.go.dev/github.com/regularkevvv/gomonty)
 
-Documentation: https://pkg.go.dev/github.com/regularkevvv/gomonty
+Run Python snippets from Go with [Monty](https://github.com/pydantic/monty).
+This independently maintained fork of [ewhauser/gomonty](https://github.com/ewhauser/gomonty)
+keeps the package name `monty`. It uses a shared library and a version-matched
+worker process through `purego`, including when `CGO_ENABLED=0`.
 
-## Status
+**v0.1.0 uses unreleased Monty main changes.** The pinned revision is
+[`a47011c1987a`](https://github.com/pydantic/monty/commit/a47011c1987a52f023ee0e4d2abbc982fde29fbc),
+31 commits after v1.8.0-beta.2. Saved runners, REPL sessions and snapshots
+from v0.0.15 require recreation. Review the [upgrade and rollback guide](docs/monty-upgrade.md)
+before switching an application.
 
-- Experimental.
-- Go module path: `github.com/regularkevvv/gomonty`
-- Upstream runtime: Monty `v0.0.19` (`e347739909877f4fb03877e23dd092286fc7e659`)
-- Go bindings are cgo-free and use `purego` with an explicitly prepared shared
-  library and version-matched worker executable
-- Rust FFI crate: `crates/monty-go-ffi`
-- Protocol worker crate: `crates/gomonty-worker`
-- Upstream Monty source: pinned in the root [`Cargo.toml`](./Cargo.toml)
-- Native executables are not stored in Git or in Go module ZIPs
-- Reviewable release hashes: `internal/runtimebundle/manifests/current.json`
-- Generated header: checked into `internal/ffi/include/monty_go_ffi.h`
-- Linux GNU/glibc versus musl is detected from the running system before an
-  asset is selected; ambiguous systems fail closed instead of guessing
+## Distribution
+
+- Go 1.25 or later, module `github.com/regularkevvv/gomonty`
+- Linux amd64 and arm64 with glibc 2.35+ or musl, macOS arm64 and Windows amd64
+- [Runtime manifest](internal/runtimebundle/manifests/current.json) with the exact
+  source digest, platform assets, file sizes and SHA-256 hashes
+- [Maintainer guide](RELEASING.md) for updating the pin and publishing verified releases
 
 Installing the Go module does not execute or fetch native code. Before first
 use, the application owner explicitly chooses either a verified GitHub release
 download or a local build from the reviewed, digest-pinned Rust source. Normal
 calls such as `monty.New` never build or access the network.
 
-Monty code executes in a child process managed by Monty's worker pool. This
+The library parses source and can type-check programs in the host process.
+Monty executes Python in a child process managed by its worker pool. This
 provides crash isolation, process replacement, parent-side timeout enforcement,
 and serializable session recovery. It is not an OS security sandbox: filesystem,
 network, and other confinement still require a separate policy and sandboxing
@@ -37,8 +36,8 @@ layer.
 
 ## Repository Layout
 
-- `*.go`, `vfs/`, `internal/ffi/`: copied Go bindings adapted to the root module layout
-- [`go/README.md`](./go/README.md): consumer-facing Go API notes and examples carried over from the source repo
+- `*.go`, `vfs/`, `internal/ffi/`: Go bindings and virtual filesystem
+- [`go/README.md`](./go/README.md): Go API notes and examples
 - `examples/`: standalone example module for local consumption examples
 - `crates/monty-go-ffi/`: Rust C ABI adapter over `monty-pool`
 - `crates/gomonty-worker/`: small version-matched Monty protocol child
@@ -52,8 +51,8 @@ layer.
 Install the source-only module and preparation command at the same version:
 
 ```bash
-go get github.com/regularkevvv/gomonty@vX.Y.Z
-go install github.com/regularkevvv/gomonty/cmd/gomonty@vX.Y.Z
+go get github.com/regularkevvv/gomonty@v0.1.0
+go install github.com/regularkevvv/gomonty/cmd/gomonty@v0.1.0
 ```
 
 Then choose one explicit preparation mode:
@@ -79,7 +78,7 @@ extracting it. It then verifies the size and SHA-256 of both the library and
 worker. `prepare build` verifies the complete native source digest before
 running the build script, enforces the manifest-pinned Rust and Cargo versions
 and target standard library, then records the locally built files' hashes. This
-mode deliberately trusts the caller's local Python, linker, and SDK; local
+mode deliberately trusts the caller's local compiler, linker and SDK; local
 builds are not required to reproduce CI output byte-for-byte.
 
 Published GNU/Linux downloads require glibc 2.35 or newer. They are built and
@@ -100,8 +99,11 @@ signing and does not defend against a privileged local attacker able to modify
 the application process or cache during use. Monty's subprocess boundary is
 also not an OS sandbox.
 
-Build preparation additionally requires Rust and Cargo 1.95.0, the manifest's
-Rust target, and Python on `PATH` (or `PYO3_PYTHON`). `PrepareBuild` overrides a
+Build preparation additionally requires Rust and Cargo 1.98.0, the target Rust
+standard library, Bash, a native compiler and the platform SDK. Install CMake
+and Perl for native dependencies as needed. On a musl-native host, set
+`MONTY_GO_FFI_MUSL_NATIVE=1` and install binutils. The runtime does not
+require Python. `PrepareBuild` overrides a
 caller-supplied `RUSTUP_TOOLCHAIN`, verifies the actual compiler versions, and
 fails with the exact `rustup target add` command when the target standard
 library is absent. Linux chooses GNU/glibc or musl by inspecting the running
@@ -137,6 +139,7 @@ func main() {
 		log.Fatal(err)
 	}
 
+	defer runner.Close()
 	value, err := runner.Run(context.Background(), monty.RunOptions{})
 	if err != nil {
 		log.Fatal(err)
@@ -157,8 +160,7 @@ CGO_ENABLED=0 go run ./cmd/example
 
 ## Benchmarks
 
-The Go benchmark suite mirrors the current upstream Monty benchmark cases so
-the two projects exercise the same scripts and expected outputs. The shared
+The Go suite includes parsing, repeated runs, host calls and snapshot operations. The
 kitchen-sink workload is copied into [`testdata/bench_kitchen_sink.py`](./testdata/bench_kitchen_sink.py).
 
 With a native runtime prepared, run the local Go-only benchmarks with:
@@ -167,8 +169,9 @@ With a native runtime prepared, run the local Go-only benchmarks with:
 CGO_ENABLED=0 go test -run '^$' -bench BenchmarkMonty -benchmem
 ```
 
-This covers the parse-once/repeated-run benchmark cases plus
-`BenchmarkMontyEndToEnd` for parse-and-run in the loop.
+The main suite reuses a Go runner. Each run sends the program to a worker
+for execution. `BenchmarkMontyEndToEnd` also calls `New` in the timed loop,
+including the host-side compile check.
 
 There are also Go-specific benchmark suites for wrapper overhead:
 
@@ -194,24 +197,13 @@ By default the script writes profiles and `pprof -top` summaries to `/tmp/gomont
 - `BenchmarkMonty/list_append_int`
 - `BenchmarkMontyCallbacks/external_loop`
 
-To compare `gomonty` against a local upstream Monty checkout on the same host,
-run:
-
-```bash
-python3 scripts/compare-benchmarks.py --upstream ../monty
-```
-
-The comparison script:
-
-- runs the Go benchmark suite and aggregates the median `ns/op` across three runs
-- runs the upstream Criterion `__monty` benchmarks
-- sets `PYO3_PYTHON` for the upstream run if the upstream checkout still expects a local `.venv/bin/python3`
-- prints a Markdown table suitable for pasting back into this README
-
-The previous sample table measured the retired in-process v0.0.9 binding and is
-intentionally not retained: subprocess startup, checkout reuse, and protocol
-round trips make those numbers inapplicable to the v0.0.19 architecture. Run
-the comparison script on the target host before publishing new results.
+Run `python3 scripts/compare-benchmarks.py --upstream ../monty` against a
+checkout of the pinned revision to exercise the ten shared benchmark cases.
+Upstream's optional `monty-bench` package needs a Python development install
+with `venv` support. The script creates a temporary environment for the
+benchmark harness without installing any Python packages. Go includes
+process communication and the upstream Criterion harness runs Monty in
+process. Treat these comparisons as directional.
 
 ## Fuzzing
 
@@ -232,18 +224,10 @@ CGO_ENABLED=0 go test -run '^$' -fuzz FuzzLoadRunner -fuzztime=10s .
 The native runner fuzzers require a prepared native runtime and run with
 `CGO_ENABLED=0`. `FuzzValueJSON` remains pure Go.
 
-## Upstream Overrides
+## Maintenance
 
-The default build uses pinned git dependencies on `https://github.com/pydantic/monty.git`. For local development against a sibling checkout, you can temporarily override them with a Cargo patch:
-
-```toml
-[patch."https://github.com/pydantic/monty.git"]
-monty = { path = "../monty/crates/monty" }
-monty-pool = { path = "../monty/crates/monty-pool" }
-monty-proto = { path = "../monty/crates/monty-proto" }
-monty-types = { path = "../monty/crates/monty-types" }
-monty-type-checking = { path = "../monty/crates/monty-type-checking" }
-```
-
-See [`RELEASING.md`](./RELEASING.md) for bumping the upstream pin and for the
-exact-byte native runtime release flow.
+Run `make check` to exercise the source checks and a locally built runtime.
+For a native source change, stage a distinct build number before checking.
+Use `make monty-status` to compare the pin with upstream main without changing
+dependencies. The [maintainer guide](RELEASING.md) covers the complete
+refresh, release rehearsal and protected promotion process.

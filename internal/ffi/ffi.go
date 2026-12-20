@@ -248,7 +248,7 @@ func (e *Error) Cause() error {
 
 func syntheticErrorJSON(message string) []byte {
 	payload := map[string]any{
-		"version":   1,
+		"version":   WireVersion,
 		"kind":      "api",
 		"type_name": "RuntimeError",
 		"message":   message,
@@ -420,7 +420,7 @@ func (e *Error) Display(format string, color bool) string {
 	return string(takeBytes(out))
 }
 
-// NewRunner constructs a compiled runner from source code plus JSON options.
+// NewRunner constructs a compiled runner from source code plus MessagePack options.
 func NewRunner(code []byte, options []byte) RunnerResult {
 	if err := ensureLoaded(); err != nil {
 		return RunnerResult{Error: unavailableError(err)}
@@ -468,7 +468,7 @@ func (r *Runner) TypeCheck(prefix []byte) *Error {
 	return newError(err)
 }
 
-// Start begins runner execution with JSON-encoded start options.
+// Start begins runner execution with MessagePack-encoded start options.
 func (r *Runner) Start(options []byte) OpResult {
 	if r == nil || r.ptr == nil {
 		return OpResult{}
@@ -480,7 +480,7 @@ func (r *Runner) Start(options []byte) OpResult {
 	return opResultFromC(result)
 }
 
-// NewRepl constructs a new REPL from JSON options.
+// NewRepl constructs a new REPL from MessagePack options.
 func NewRepl(options []byte) ReplResult {
 	if err := ensureLoaded(); err != nil {
 		return ReplResult{Error: unavailableError(err)}
@@ -529,7 +529,7 @@ func (r *Repl) FeedStart(code []byte, options []byte) OpResult {
 	return opResultFromC(result)
 }
 
-// Describe returns the JSON description for the progress handle.
+// Describe returns the MessagePack description for the progress handle.
 func (p *Progress) Describe() ([]byte, *Error) {
 	if p == nil || p.ptr == nil {
 		return nil, nil

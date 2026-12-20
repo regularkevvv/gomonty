@@ -84,3 +84,33 @@ file.close()
 		t.Fatalf("content = %#v, want abc", got)
 	}
 }
+
+func TestBinaryOverwriteAndRecursiveGlob(t *testing.T) {
+	fs := NewMemoryFS()
+	fs.AddText("/docs/nested/a.txt", "hello")
+	fs.AddText("/docs/skip.csv", "ignored")
+	runner, err := monty.New(`
+from pathlib import Path
+import time
+with open('/docs/out.bin','wb+') as f:
+    f.write(b'abcd')
+    f.seek(1)
+    f.write(b'XY')
+    f.seek(0)
+    data=f.read()
+(data, [str(p) for p in Path('/docs').rglob('*.txt')], int(time.time()))
+`, monty.CompileOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runner.Close()
+	out, err := runner.Run(t.Context(), monty.RunOptions{OS: HandlerWithClock(fs, nil, fixedClock{time.Unix(42, 0)})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	values := out.Raw().(monty.Tuple)
+	paths := values[1].Raw().([]monty.Value)
+	if string(values[0].Raw().([]byte)) != "aXYd" || len(paths) != 1 || paths[0].Raw() != "/docs/nested/a.txt" || values[2].Raw() != int64(42) {
+		t.Fatalf("unexpected result %v", out)
+	}
+}

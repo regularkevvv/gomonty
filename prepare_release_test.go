@@ -128,7 +128,11 @@ func TestPublishedReleaseEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PrepareDownload public release: %v", err)
 	}
-	if prepared.Mode != PrepareDownload || prepared.RustToolchain != "1.95.0" {
+	manifest, err := runtimebundle.CurrentManifest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prepared.Mode != PrepareDownload || prepared.RustToolchain != manifest.RustToolchain {
 		t.Fatalf("prepared public runtime = %+v", prepared)
 	}
 	assertPreparedWorker(t)
@@ -151,5 +155,37 @@ func assertPreparedWorker(t *testing.T) {
 	}
 	if got := value.Raw(); got != int64(42) {
 		t.Fatalf("FeedRun value = %#v, want 42", got)
+	}
+	pair, err := repl.FeedRun(t.Context(), "[z, z]", FeedOptions{Inputs: map[string]Value{"z": Complex(1 + 2i)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	items, ok := pair.Raw().([]Value)
+	if !ok || len(items) != 2 || items[0].Raw() != complex128(1+2i) || items[1].Raw() != complex128(1+2i) {
+		t.Fatalf("protocol-9 release round trip = %v", pair)
+	}
+	// All seven positional arguments were added after the 1.8.0-beta.2 tag.
+	checkSnapshotTimedelta(t, repl)
+	// Recovery exercises a deeper native stack than a successful feed.
+	_, err = repl.FeedRun(t.Context(), "saved = 42\n1 / 0", FeedOptions{})
+	var runtimeErr *RuntimeError
+	if !errors.As(err, &runtimeErr) {
+		t.Fatalf("expected a Python exception, got %v", err)
+	}
+	recovered, err := repl.FeedRun(t.Context(), "saved", FeedOptions{})
+	if err != nil || recovered.Raw() != int64(42) {
+		t.Fatalf("state after exception = %v, %v", recovered, err)
+	}
+}
+
+func checkSnapshotTimedelta(t *testing.T, repl *Repl) {
+	t.Helper()
+	delta, err := repl.FeedRun(t.Context(), "from datetime import timedelta\ntimedelta(1, 2, 3, 4, 5, 6, 7)", FeedOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := TimeDelta{Days: 50, Seconds: 21902, Microseconds: 4003}
+	if delta.Raw() != want {
+		t.Fatalf("seven-argument timedelta = %v, want %v", delta, want)
 	}
 }

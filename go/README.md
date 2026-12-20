@@ -9,13 +9,15 @@
 
 ## Status
 
-This fork is currently experimental and pins Monty v0.0.19 exactly.
+GoMonty v0.1.0 pins the [December 19 Monty main snapshot](https://github.com/pydantic/monty/commit/a47011c1987a52f023ee0e4d2abbc982fde29fbc).
+It includes unreleased changes. See the [migration guide](../docs/monty-upgrade.md)
+before opening previously saved state.
 
 It uses `purego` to load an explicitly prepared native shared library and starts
-the verified, version-matched Monty protocol worker. Python execution occurs in worker
-subprocesses; a crashed worker is discarded and recoverable snapshots are
-restored in a replacement process. Subprocess isolation is not an OS security
-sandbox.
+the verified, version-matched Monty protocol worker. Python runs in worker
+subprocesses. The pool discards a crashed worker and can restore a saved
+checkpoint in a replacement process. The host remains responsible for OS
+confinement and the capabilities exposed through callbacks.
 
 The code is wired for these targets:
 
@@ -39,21 +41,22 @@ spawning.
 Linux libc selection is automatic and fails closed when the host is ambiguous.
 No musl-specific Go build tag is required.
 
-The bindings are cgo-free; consumers do not need a C toolchain, and builds work
-with either value of `CGO_ENABLED`.
+Consumers using a prebuilt runtime can build with either value of `CGO_ENABLED`.
+[Building the runtime locally](../README.md#prepare-the-native-runtime) requires
+the pinned Rust toolchain and native build tools.
 
 ## Install
 
 ```bash
-go get github.com/regularkevvv/gomonty@vX.Y.Z
-go install github.com/regularkevvv/gomonty/cmd/gomonty@vX.Y.Z
+go get github.com/regularkevvv/gomonty@v0.1.0
+go install github.com/regularkevvv/gomonty/cmd/gomonty@v0.1.0
 gomonty prepare download
 ```
 
 Or in `go.mod`:
 
 ```go
-require github.com/regularkevvv/gomonty vX.Y.Z
+require github.com/regularkevvv/gomonty v0.1.0
 ```
 
 ## Quick Start
@@ -98,6 +101,8 @@ run()
 	if err != nil {
 		log.Fatal(err)
 	}
+
+	defer runner.Close()
 
 	value, err := runner.Run(context.Background(), monty.RunOptions{
 		Functions: map[string]monty.ExternalFunction{
@@ -175,7 +180,10 @@ Common constructors:
 - `monty.TupleValue(...)`
 - `monty.DictValue(...)`
 - `monty.PathValue(...)`
-- `monty.DataclassValue(...)`
+- `monty.Complex(...)`, `monty.DecimalValue(...)` and `monty.TimeValue(...)`
+- `monty.NotImplemented()` for the Python singleton
+- `monty.ClassValue(...)`, `monty.InstanceValue(...)` and `monty.ModuleValue(...)`
+- `monty.DataclassValue(...)` for legacy host inputs
 - `monty.TypeValue(...)`
 - `monty.BuiltinFunctionValue(...)`
 - `monty.FileHandleValue(...)`
@@ -187,6 +195,38 @@ Host callbacks return `monty.Result`:
 - `monty.Return(value)` for success
 - `monty.Raise(monty.Exception{...})` to raise a Python exception
 - `monty.Pending(waiter)` for async work
+- `monty.NotHandled()` to decline an OS call and let Monty apply its own fallback
+
+An OS handler can return a `ModuleValue` for `OSImport` or a dictionary of
+stub strings for `OSImportStubs`. The built-in VFS handles file and clock
+requests. It delegates unknown requests to Monty. Custom filesystems can
+implement `vfs.PositionalFileSystem` and `vfs.ExclusiveFileSystem` when their
+backend supports those operations.
+
+A class or instance without an ID receives a fresh UUID. Reuse one `Class`
+for all instances of a type. The `Methods` map stays in Go. A method handler
+receives the original Go receiver in `call.Args[0]` and its UUID in `call.ObjectID`.
+The host registry retains handlers for the run or the live REPL. It is released
+on close and excluded from serialized state. Inline Python classes now return
+structured class values. Use `Value.Instance()` to read their instances.
+
+Legacy `DataclassValue` inputs cross the boundary as host instances. Their
+numeric `TypeID` maps to a class UUID. `FieldNames` and `Frozen` remain available
+to Go method handlers. Monty uses UUID identity for these host objects.
+Read a returned object with `Instance()` and inspect `Class.IsDataclass`.
+
+```go
+point, _ := monty.ClassValue(monty.Class{Name: "Point"}).Class()
+p := monty.InstanceValue(monty.Instance{
+    Class: point,
+    Methods: map[string]monty.MethodHandler{
+        "sum": func(ctx context.Context, call monty.Call) (monty.Result, error) {
+            return monty.Return(monty.Int(42)), nil
+        },
+    },
+})
+// Pass p in RunOptions.Inputs or FeedOptions.Inputs and evaluate p.sum().
+```
 
 ## Async External Functions
 
@@ -212,31 +252,62 @@ The helper loop will wait for the result and resume Monty automatically.
 
 ## Low-Level Pause/Resume API
 
-If you want full control over dispatch, use `Start` / `FeedStart` directly.
+Use `Start` or `FeedStart` for manual dispatch. A method snapshot contains
+only explicit arguments. Its `ObjectID` identifies the receiver. A name lookup
+with an object ID requests a lazy attribute. `Position` uses half-open UTF-8
+byte offsets in `Position.Filename`. For a one-shot runner, callbacks and
+tracebacks use `ScriptName`. REPL feeds keep their individual names.
+Use `ResumeNotFound` for an unknown function and `ResumeNotHandled` for an
+unserved OS request. For `SystemSleep`, wait the capped duration, then return
+`None` or resolve an asynchronous sleep as a future.
+
+This example answers a single host call by hand.
 
 ```go
-progress, err := runner.Start(ctx, monty.StartOptions{})
-if err != nil {
-	log.Fatal(err)
-}
+package main
 
-for {
-	switch current := progress.(type) {
-	case *monty.Snapshot:
-		progress, err = current.ResumeReturn(ctx, monty.String("ok"))
-	case *monty.NameLookupSnapshot:
-		progress, err = current.ResumeUndefined(ctx)
-	case *monty.FutureSnapshot:
-		progress, err = current.ResumeResults(ctx, map[uint32]monty.Result{})
-	case *monty.Complete:
-		fmt.Println(current.Output)
-		return
-	}
+import (
+	"context"
+	"fmt"
+	"log"
+
+	monty "github.com/regularkevvv/gomonty"
+)
+
+func main() {
+	ctx := context.Background()
+	runner, err := monty.New("answer() + 2", monty.CompileOptions{})
 	if err != nil {
 		log.Fatal(err)
 	}
+	defer runner.Close()
+
+	progress, err := runner.Start(ctx, monty.StartOptions{})
+	if err != nil {
+		log.Fatal(err)
+	}
+	call, ok := progress.(*monty.Snapshot)
+	if !ok || call.IsOSFunction || call.FunctionName != "answer" {
+		log.Fatalf("unexpected suspension %T", progress)
+	}
+	defer call.Close()
+
+	progress, err = call.ResumeReturn(ctx, monty.Int(40))
+	if err != nil {
+		log.Fatal(err)
+	}
+	done, ok := progress.(*monty.Complete)
+	if !ok {
+		log.Fatalf("unexpected suspension %T", progress)
+	}
+	fmt.Println(done.Output.Raw()) // 42
 }
 ```
+
+For async work, call `ResumePending` on the call snapshot. When a
+`FutureSnapshot` arrives, use `PendingCallIDs()` and pass at least one
+completed result keyed by its ID to `ResumeResults`. Subsequent snapshots
+can request the outstanding IDs.
 
 Snapshots and runners are serializable with:
 
@@ -245,20 +316,39 @@ Snapshots and runners are serializable with:
 - `LoadReplSnapshot(...)`
 - `Repl.Dump()` / `LoadRepl(...)`
 
-`Runner.Close()` and `Repl.Close()` release their native handles explicitly;
-closing an idle REPL returns its worker to the internal pool. `WorkerPID()` on a
+Call `Close()` on an unfinished snapshot to release its worker and roll
+the owning REPL back to its pre-feed checkpoint. A successful resume consumes
+the old snapshot. `Runner.Close()` and `Repl.Close()` release their native handles.
+
+Closing an idle REPL returns its worker to the internal pool. `WorkerPID()` on a
 REPL or suspended snapshot is a diagnostic aid for crash-isolation testing, not
 a stable session identifier.
 
 ## Latest Monty Options
 
-`CompileOptions` and `ReplOptions` expose v0.0.19 type-check stubs and enhanced
-assert-message configuration. `FeedOptions.SkipTypeCheck` and
+`CompileOptions` and `ReplOptions` expose type-check stubs and assert-message
+configuration. Choose `TypeCheckFormat` and `TypeCheckColor` before checking.
+For example, `TypeCheckFormat: "json"` produces JSON in `TypingError.Error()`.
+Diagnostics are rendered where the checker runs. `TypingError.Display` returns
+that same text for compatibility. `FeedOptions.SkipTypeCheck` and
 `FeedStartOptions.SkipTypeCheck` bypass per-session type checking for one feed.
 
 `AssertMessageAnnotations` is optional: nil keeps Monty's 120-byte default, a
 pointer to zero disables enhanced messages, and a positive value sets the
 per-operand UTF-8 truncation cap.
+
+`ResourceLimits.MaxDuration` limits total VM execution in one feed across
+resumptions. The clock pauses while waiting on the host. `MaxTurnDuration`
+limits execution between callbacks. `MaxTotalSleep` limits cumulative
+system sleeps and `MaxSuspensions` bounds host round trips. Use `MaxMemory`
+to set a memory budget in bytes. `MaxAllocations` is deprecated and ignored.
+
+Execution time, memory and cumulative sleep have no configured limit by
+default. Use finite limits for untrusted programs and a context deadline
+for host waits. A Go context alone cannot interrupt a synchronous VM call.
+
+A memory or timeout failure restores the preceding idle REPL state
+when possible. An ordinary exception retains mutations made before it.
 
 ## Errors
 

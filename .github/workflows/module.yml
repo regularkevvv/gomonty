@@ -1,0 +1,41 @@
+name: verify-go-module
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Go version tag or full commit SHA with a published runtime
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  consumer:
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.event.release.tag_name, 'v')
+    name: Go ${{ matrix.go }} consumer
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        go: ['1.25.x', '1.27.5']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ matrix.go }}
+          cache: false
+
+      - name: Verify the Go proxy ZIP, install the CLI and run a worker
+        env:
+          GOTOOLCHAIN: local
+          VERSION: ${{ github.event.release.tag_name || inputs.version }}
+          GOMONTY_EXPECTED_COMMIT: ${{ github.event_name == 'release' && github.sha || '' }}
+        run: bash scripts/verify-module.sh "$VERSION"

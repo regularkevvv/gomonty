@@ -17,33 +17,40 @@ import (
 type ValueKind string
 
 const (
-	valueKindNone       ValueKind = "none"
-	valueKindEllipsis   ValueKind = "ellipsis"
-	valueKindBool       ValueKind = "bool"
-	valueKindInt        ValueKind = "int"
-	valueKindBigInt     ValueKind = "big_int"
-	valueKindFloat      ValueKind = "float"
-	valueKindString     ValueKind = "string"
-	valueKindBytes      ValueKind = "bytes"
-	valueKindList       ValueKind = "list"
-	valueKindTuple      ValueKind = "tuple"
-	valueKindNamedTuple ValueKind = "named_tuple"
-	valueKindDict       ValueKind = "dict"
-	valueKindSet        ValueKind = "set"
-	valueKindFrozenSet  ValueKind = "frozen_set"
-	valueKindException  ValueKind = "exception"
-	valueKindPath       ValueKind = "path"
-	valueKindDataclass  ValueKind = "dataclass"
-	valueKindFunction   ValueKind = "function"
-	valueKindRepr       ValueKind = "repr"
-	valueKindCycle      ValueKind = "cycle"
-	valueKindDate       ValueKind = "date"
-	valueKindDateTime   ValueKind = "datetime"
-	valueKindTimeDelta  ValueKind = "timedelta"
-	valueKindTimeZone   ValueKind = "timezone"
-	valueKindType       ValueKind = "type"
-	valueKindBuiltin    ValueKind = "builtin_function"
-	valueKindFileHandle ValueKind = "file_handle"
+	valueKindNone           ValueKind = "none"
+	valueKindEllipsis       ValueKind = "ellipsis"
+	valueKindBool           ValueKind = "bool"
+	valueKindInt            ValueKind = "int"
+	valueKindBigInt         ValueKind = "big_int"
+	valueKindFloat          ValueKind = "float"
+	valueKindString         ValueKind = "string"
+	valueKindBytes          ValueKind = "bytes"
+	valueKindList           ValueKind = "list"
+	valueKindTuple          ValueKind = "tuple"
+	valueKindNamedTuple     ValueKind = "named_tuple"
+	valueKindDict           ValueKind = "dict"
+	valueKindSet            ValueKind = "set"
+	valueKindFrozenSet      ValueKind = "frozen_set"
+	valueKindException      ValueKind = "exception"
+	valueKindPath           ValueKind = "path"
+	valueKindDataclass      ValueKind = "dataclass"
+	valueKindFunction       ValueKind = "function"
+	valueKindRepr           ValueKind = "repr"
+	valueKindCycle          ValueKind = "cycle"
+	valueKindDate           ValueKind = "date"
+	valueKindDateTime       ValueKind = "datetime"
+	valueKindTimeDelta      ValueKind = "timedelta"
+	valueKindTimeZone       ValueKind = "timezone"
+	valueKindType           ValueKind = "type"
+	valueKindBuiltin        ValueKind = "builtin_function"
+	valueKindFileHandle     ValueKind = "file_handle"
+	valueKindNotImplemented ValueKind = "not_implemented"
+	valueKindComplex        ValueKind = "complex"
+	valueKindTime           ValueKind = "time"
+	valueKindDecimal        ValueKind = "decimal"
+	valueKindClass          ValueKind = "class"
+	valueKindInstance       ValueKind = "instance"
+	valueKindModule         ValueKind = "module"
 )
 
 // Value is the public tagged union used by the Go bindings.
@@ -55,6 +62,13 @@ const (
 type Value struct {
 	kind ValueKind
 	data any
+	// Copies of one aggregate share this token. The wire encoder uses it to
+	// emit a single node even if a sub-object is referenced many times.
+	identity *byte
+}
+
+func aggregate(kind ValueKind, data any) Value {
+	return Value{kind: kind, data: data, identity: new(byte)}
 }
 
 // Pair preserves insertion order and non-string keys for dict-like values.
@@ -163,9 +177,12 @@ type Cycle struct {
 type Function struct {
 	Name      string  `json:"name"`
 	Docstring *string `json:"docstring,omitempty"`
+	Async     bool    `json:"async,omitempty"`
 }
 
-// Dataclass is the explicit host-side dataclass value shape.
+// Dataclass is the legacy host-side dataclass input. Protocol 9 exposes it
+// as a host instance. Frozen and FieldNames remain available to Go handlers,
+// while Monty uses the object's UUID for comparison. Read results with Instance.
 //
 // Methods are host-only metadata and are intentionally omitted from the wire
 // format so Rust never stores Go function pointers or opaque Go values.
@@ -176,6 +193,7 @@ type Dataclass struct {
 	Attrs      Dict                     `json:"attrs"`
 	Frozen     bool                     `json:"frozen"`
 	Methods    map[string]MethodHandler `json:"-"`
+	ID         string                   `json:"id,omitempty"`
 }
 
 // Exception is both a first-class Monty value and the explicit exception shape
@@ -192,35 +210,47 @@ type Call struct {
 	Kwargs       Dict
 	CallID       uint32
 	IsMethodCall bool
+	ObjectID     string
+	Position     SourceRange
 }
 
 // OSFunction names a host OS callback that Monty requested.
 type OSFunction string
 
 const (
-	OSPathExists      OSFunction = "Path.exists"
-	OSPathIsFile      OSFunction = "Path.is_file"
-	OSPathIsDir       OSFunction = "Path.is_dir"
-	OSPathIsSymlink   OSFunction = "Path.is_symlink"
-	OSPathReadText    OSFunction = "Path.read_text"
-	OSPathReadBytes   OSFunction = "Path.read_bytes"
-	OSPathWriteText   OSFunction = "Path.write_text"
-	OSPathAppendText  OSFunction = "Path.append_text"
-	OSPathWriteBytes  OSFunction = "Path.write_bytes"
-	OSPathAppendBytes OSFunction = "Path.append_bytes"
-	OSPathMkdir       OSFunction = "Path.mkdir"
-	OSPathUnlink      OSFunction = "Path.unlink"
-	OSPathRmdir       OSFunction = "Path.rmdir"
-	OSPathIterdir     OSFunction = "Path.iterdir"
-	OSPathStat        OSFunction = "Path.stat"
-	OSPathRename      OSFunction = "Path.rename"
-	OSPathResolve     OSFunction = "Path.resolve"
-	OSPathAbsolute    OSFunction = "Path.absolute"
-	OSGetenv          OSFunction = "os.getenv"
-	OSGetEnviron      OSFunction = "os.environ"
-	OSOpen            OSFunction = "open"
-	OSDateToday       OSFunction = "date.today"
-	OSDateTimeNow     OSFunction = "datetime.now"
+	OSPathExists          OSFunction = "Path.exists"
+	OSPathIsFile          OSFunction = "Path.is_file"
+	OSPathIsDir           OSFunction = "Path.is_dir"
+	OSPathIsSymlink       OSFunction = "Path.is_symlink"
+	OSPathReadText        OSFunction = "Path.read_text"
+	OSPathReadBytes       OSFunction = "Path.read_bytes"
+	OSPathWriteText       OSFunction = "Path.write_text"
+	OSPathAppendText      OSFunction = "Path.append_text"
+	OSPathWriteBytes      OSFunction = "Path.write_bytes"
+	OSPathAppendBytes     OSFunction = "Path.append_bytes"
+	OSPathMkdir           OSFunction = "Path.mkdir"
+	OSPathUnlink          OSFunction = "Path.unlink"
+	OSPathRmdir           OSFunction = "Path.rmdir"
+	OSPathIterdir         OSFunction = "Path.iterdir"
+	OSPathStat            OSFunction = "Path.stat"
+	OSPathRename          OSFunction = "Path.rename"
+	OSPathResolve         OSFunction = "Path.resolve"
+	OSPathAbsolute        OSFunction = "Path.absolute"
+	OSGetenv              OSFunction = "os.getenv"
+	OSGetEnviron          OSFunction = "os.environ"
+	OSOpen                OSFunction = "open"
+	OSPathWriteBytesAt    OSFunction = "Path.write_bytes_at"
+	OSPathCreateExclusive OSFunction = "Path.create_exclusive"
+	OSPathScan            OSFunction = "Path.scan"
+	OSImport              OSFunction = "import"
+	OSImportStubs         OSFunction = "import_stubs"
+	OSGetTypeHints        OSFunction = "typing.get_type_hints"
+	OSUrandom             OSFunction = "os.urandom"
+	OSTime                OSFunction = "time.time"
+	OSSystemSleep         OSFunction = "system.sleep"
+	OSAsyncSystemSleep    OSFunction = "system.async_sleep"
+	OSDateToday           OSFunction = "date.today"
+	OSDateTimeNow         OSFunction = "datetime.now"
 )
 
 // OSCall describes an OS-level callback requested by Monty.
@@ -229,6 +259,7 @@ type OSCall struct {
 	Args     []Value
 	Kwargs   Dict
 	CallID   uint32
+	Position SourceRange
 }
 
 // Waiter represents a pending external result that will be resolved later.
@@ -239,7 +270,7 @@ type Waiter interface {
 // ExternalFunction handles a host external function callback.
 type ExternalFunction func(context.Context, Call) (Result, error)
 
-// MethodHandler handles a host dataclass method callback.
+// MethodHandler handles a host class or instance method callback.
 type MethodHandler = ExternalFunction
 
 // OSHandler handles a host OS callback.
@@ -261,6 +292,8 @@ const (
 	resultKindReturn resultKind = iota
 	resultKindException
 	resultKindPending
+	resultKindNotHandled
+	resultKindNotFound
 )
 
 // Result is the explicit host callback result union.
@@ -290,6 +323,13 @@ func Raise(exception Exception) Result {
 	}
 }
 
+// NotHandled asks Monty to apply the OS operation's own fallback, for
+// example ModuleNotFoundError for an import. Only valid in an OS handler.
+func NotHandled() Result { return Result{kind: resultKindNotHandled} }
+
+// IsNotHandled reports whether the OS handler declined the request.
+func (r Result) IsNotHandled() bool { return r.kind == resultKindNotHandled }
+
 // Pending constructs a callback result backed by a waiter.
 func Pending(waiter Waiter) Result {
 	return Result{
@@ -300,13 +340,21 @@ func Pending(waiter Waiter) Result {
 
 // ResourceLimits controls Monty execution limits.
 //
-// A zero field value leaves that limit unset.
+// A zero field value uses Monty's default.
 type ResourceLimits struct {
-	// MaxAllocations is retained for source compatibility. Monty v0.0.19 no
+	// MaxAllocations is retained for source compatibility. Monty no
 	// longer exposes an allocation-count limit, so this field is not enforced.
 	// Deprecated: use MaxMemory and MaxDuration.
-	MaxAllocations    int
-	MaxDuration       time.Duration
+	MaxAllocations int
+	// MaxDuration bounds execution of one feed across all its turns.
+	// It excludes time suspended in host callbacks and system sleeps.
+	MaxDuration time.Duration
+	// MaxTurnDuration bounds execution between host callbacks.
+	MaxTurnDuration time.Duration
+	// MaxTotalSleep bounds cumulative system sleep for the session.
+	MaxTotalSleep time.Duration
+	// MaxSuspensions bounds host round trips. Zero uses Monty's default.
+	MaxSuspensions    int
 	MaxMemory         int
 	GCInterval        int
 	MaxRecursionDepth int
@@ -323,10 +371,14 @@ type AssertMessageAnnotations uint32
 
 // CompileOptions configures runner compilation.
 type CompileOptions struct {
-	ScriptName               string
-	Inputs                   []string
-	TypeCheck                bool
-	TypeCheckStubs           string
+	ScriptName     string
+	Inputs         []string
+	TypeCheck      bool
+	TypeCheckStubs string
+	// TypeCheckFormat selects full (default), concise, azure, json, jsonlines,
+	// rdjson, pylint, gitlab or github before Monty renders diagnostics.
+	TypeCheckFormat          string
+	TypeCheckColor           bool
 	AssertMessageAnnotations *AssertMessageAnnotations
 }
 
@@ -338,10 +390,14 @@ type StartOptions struct {
 
 // ReplOptions configures REPL construction.
 type ReplOptions struct {
-	ScriptName               string
-	Limits                   *ResourceLimits
-	TypeCheck                bool
-	TypeCheckStubs           string
+	ScriptName     string
+	Limits         *ResourceLimits
+	TypeCheck      bool
+	TypeCheckStubs string
+	// TypeCheckFormat selects full (default), concise, azure, json, jsonlines,
+	// rdjson, pylint, gitlab or github before Monty renders diagnostics.
+	TypeCheckFormat          string
+	TypeCheckColor           bool
 	AssertMessageAnnotations *AssertMessageAnnotations
 }
 
@@ -409,39 +465,39 @@ func String(value string) Value {
 
 // Bytes returns a bytes value.
 func Bytes(value []byte) Value {
-	return Value{kind: valueKindBytes, data: slices.Clone(value)}
+	return aggregate(valueKindBytes, slices.Clone(value))
 }
 
 // List returns a list value.
 func List(items ...Value) Value {
-	return Value{kind: valueKindList, data: slices.Clone(items)}
+	return aggregate(valueKindList, slices.Clone(items))
 }
 
 // TupleValue returns a tuple value.
 func TupleValue(items ...Value) Value {
-	return Value{kind: valueKindTuple, data: Tuple(slices.Clone(items))}
+	return aggregate(valueKindTuple, Tuple(slices.Clone(items)))
 }
 
 // NamedTupleValue returns a named-tuple value.
 func NamedTupleValue(value NamedTuple) Value {
 	value.FieldNames = slices.Clone(value.FieldNames)
 	value.Values = slices.Clone(value.Values)
-	return Value{kind: valueKindNamedTuple, data: value}
+	return aggregate(valueKindNamedTuple, value)
 }
 
 // DictValue returns a dict value.
 func DictValue(items Dict) Value {
-	return Value{kind: valueKindDict, data: slices.Clone(items)}
+	return aggregate(valueKindDict, slices.Clone(items))
 }
 
 // SetValue returns a set value.
 func SetValue(items Set) Value {
-	return Value{kind: valueKindSet, data: slices.Clone(items)}
+	return aggregate(valueKindSet, slices.Clone(items))
 }
 
 // FrozenSetValue returns a frozenset value.
 func FrozenSetValue(items FrozenSet) Value {
-	return Value{kind: valueKindFrozenSet, data: slices.Clone(items)}
+	return aggregate(valueKindFrozenSet, slices.Clone(items))
 }
 
 // ExceptionValue returns an exception value.
@@ -456,9 +512,12 @@ func PathValue(path Path) Value {
 
 // DataclassValue returns a dataclass value.
 func DataclassValue(value Dataclass) Value {
+	if value.ID == "" {
+		value.ID = objectID()
+	}
 	value.FieldNames = slices.Clone(value.FieldNames)
 	value.Attrs = slices.Clone(value.Attrs)
-	return Value{kind: valueKindDataclass, data: value}
+	return aggregate(valueKindDataclass, value)
 }
 
 // FunctionValue returns an external-function value.
@@ -714,6 +773,20 @@ func ValueOf(value any) (Value, error) {
 		bigValue := new(big.Int)
 		bigValue.SetUint64(value)
 		return BigInt(bigValue), nil
+	case complex64:
+		return Complex(complex128(value)), nil
+	case complex128:
+		return Complex(value), nil
+	case Time:
+		return TimeValue(value), nil
+	case Decimal:
+		return DecimalValue(value), nil
+	case Class:
+		return ClassValue(value), nil
+	case Instance:
+		return InstanceValue(value), nil
+	case Module:
+		return ModuleValue(value), nil
 	case float32:
 		return Float(float64(value)), nil
 	case float64:
@@ -735,7 +808,7 @@ func ValueOf(value any) (Value, error) {
 		}
 		return List(items...), nil
 	case Tuple:
-		return Value{kind: valueKindTuple, data: value}, nil
+		return aggregate(valueKindTuple, value), nil
 	case NamedTuple:
 		return NamedTupleValue(value), nil
 	case Dict:
@@ -976,34 +1049,52 @@ func (v Value) MarshalJSON() ([]byte, error) {
 			Kind  ValueKind `json:"kind"`
 			Value string    `json:"value"`
 		}{Kind: valueKindPath, Value: string(v.data.(Path))})
+	case valueKindNotImplemented:
+		return json.Marshal(struct {
+			Kind ValueKind `json:"kind"`
+		}{v.Kind()})
+	case valueKindComplex:
+		n := v.data.(complex128)
+		return json.Marshal(struct {
+			Kind ValueKind `json:"kind"`
+			Real float64   `json:"real"`
+			Imag float64   `json:"imag"`
+		}{v.Kind(), real(n), imag(n)})
+	case valueKindDecimal:
+		return json.Marshal(struct {
+			Kind  ValueKind `json:"kind"`
+			Value Decimal   `json:"value"`
+		}{v.Kind(), v.data.(Decimal)})
+	case valueKindTime:
+		return json.Marshal(struct {
+			Kind ValueKind `json:"kind"`
+			Time
+		}{v.Kind(), v.data.(Time)})
+	case valueKindClass:
+		return json.Marshal(struct {
+			Kind ValueKind `json:"kind"`
+			Class
+		}{v.Kind(), v.data.(Class)})
+	case valueKindInstance:
+		return json.Marshal(struct {
+			Kind ValueKind `json:"kind"`
+			Instance
+		}{v.Kind(), v.data.(Instance)})
+	case valueKindModule:
+		return json.Marshal(struct {
+			Kind ValueKind `json:"kind"`
+			Module
+		}{v.Kind(), v.data.(Module)})
 	case valueKindDataclass:
-		payload := v.data.(Dataclass)
 		return json.Marshal(struct {
-			Kind       ValueKind `json:"kind"`
-			Name       string    `json:"name"`
-			TypeID     uint64    `json:"type_id"`
-			FieldNames []string  `json:"field_names"`
-			Attrs      Dict      `json:"attrs"`
-			Frozen     bool      `json:"frozen"`
-		}{
-			Kind:       valueKindDataclass,
-			Name:       payload.Name,
-			TypeID:     payload.TypeID,
-			FieldNames: payload.FieldNames,
-			Attrs:      payload.Attrs,
-			Frozen:     payload.Frozen,
-		})
+			Kind ValueKind `json:"kind"`
+			Dataclass
+		}{v.Kind(), v.data.(Dataclass)})
 	case valueKindFunction:
-		payload := v.data.(Function)
 		return json.Marshal(struct {
-			Kind      ValueKind `json:"kind"`
-			Name      string    `json:"name"`
-			Docstring *string   `json:"docstring,omitempty"`
-		}{
-			Kind:      valueKindFunction,
-			Name:      payload.Name,
-			Docstring: payload.Docstring,
-		})
+			Kind ValueKind `json:"kind"`
+			Function
+		}{v.Kind(), v.data.(Function)})
 	case valueKindRepr:
 		return json.Marshal(struct {
 			Kind  ValueKind `json:"kind"`
@@ -1098,6 +1189,50 @@ func (v *Value) UnmarshalJSON(data []byte) error {
 		*v = None()
 	case valueKindEllipsis:
 		*v = Ellipsis()
+	case valueKindNotImplemented:
+		*v = NotImplemented()
+	case valueKindComplex:
+		var payload struct {
+			Real float64 `json:"real"`
+			Imag float64 `json:"imag"`
+		}
+		if err := json.Unmarshal(data, &payload); err != nil {
+			return err
+		}
+		*v = Complex(complex(payload.Real, payload.Imag))
+	case valueKindDecimal:
+		var payload struct {
+			Value Decimal `json:"value"`
+		}
+		if err := json.Unmarshal(data, &payload); err != nil {
+			return err
+		}
+		*v = DecimalValue(payload.Value)
+	case valueKindTime:
+		var payload Time
+		if err := json.Unmarshal(data, &payload); err != nil {
+			return err
+		}
+		*v = TimeValue(payload)
+	case valueKindClass:
+		var payload Class
+		if err := json.Unmarshal(data, &payload); err != nil {
+			return err
+		}
+		*v = ClassValue(payload)
+	case valueKindInstance:
+		var payload Instance
+		if err := json.Unmarshal(data, &payload); err != nil {
+			return err
+		}
+		*v = InstanceValue(payload)
+	case valueKindModule:
+		var payload Module
+		if err := json.Unmarshal(data, &payload); err != nil {
+			return err
+		}
+		*v = ModuleValue(payload)
+
 	case valueKindBool:
 		var payload struct {
 			Value bool `json:"value"`
@@ -1165,7 +1300,7 @@ func (v *Value) UnmarshalJSON(data []byte) error {
 		if err := json.Unmarshal(data, &payload); err != nil {
 			return err
 		}
-		*v = Value{kind: valueKindTuple, data: payload.Items}
+		*v = TupleValue(payload.Items...)
 	case valueKindNamedTuple:
 		var payload NamedTuple
 		if err := json.Unmarshal(data, &payload); err != nil {
@@ -1296,6 +1431,21 @@ func (v Value) String() string {
 		return "None"
 	case valueKindEllipsis:
 		return "Ellipsis"
+	case valueKindNotImplemented:
+		return "NotImplemented"
+	case valueKindComplex:
+		return strings.Replace(fmt.Sprint(v.data), "i)", "j)", 1)
+	case valueKindDecimal:
+		return string(v.data.(Decimal))
+	case valueKindClass:
+		return "<class '" + v.data.(Class).Name + "'>"
+	case valueKindInstance:
+		return "<" + v.data.(Instance).Class.Name + " object>"
+	case valueKindModule:
+		return "<module '" + v.data.(Module).Name + "'>"
+	case valueKindTime:
+		t := v.data.(Time)
+		return formatClock(t.Hour, t.Minute, t.Second, t.Microsecond, t.OffsetSeconds)
 	case valueKindBool, valueKindInt, valueKindFloat, valueKindString:
 		return fmt.Sprintf("%v", v.data)
 	case valueKindBigInt:
@@ -1322,20 +1472,7 @@ func (v Value) String() string {
 		return fmt.Sprintf("%04d-%02d-%02d", d.Year, d.Month, d.Day)
 	case valueKindDateTime:
 		dt := v.data.(DateTime)
-		base := fmt.Sprintf("%04d-%02d-%02d %02d:%02d:%02d", dt.Year, dt.Month, dt.Day, dt.Hour, dt.Minute, dt.Second)
-		if dt.Microsecond != 0 {
-			base += fmt.Sprintf(".%06d", dt.Microsecond)
-		}
-		if dt.OffsetSeconds != nil {
-			offset := *dt.OffsetSeconds
-			sign := "+"
-			if offset < 0 {
-				sign = "-"
-				offset = -offset
-			}
-			base += fmt.Sprintf("%s%02d:%02d", sign, offset/3600, (offset%3600)/60)
-		}
-		return base
+		return fmt.Sprintf("%04d-%02d-%02d ", dt.Year, dt.Month, dt.Day) + formatClock(dt.Hour, dt.Minute, dt.Second, dt.Microsecond, dt.OffsetSeconds)
 	case valueKindTimeDelta:
 		td := v.data.(TimeDelta)
 		return fmt.Sprintf("timedelta(days=%d, seconds=%d, microseconds=%d)", td.Days, td.Seconds, td.Microseconds)
@@ -1386,4 +1523,24 @@ func (s StatResult) namedTuple() NamedTuple {
 			Float(s.Ctime),
 		},
 	}
+}
+
+func formatClock(hour, minute, second uint8, micros uint32, offset *int32) string {
+	base := fmt.Sprintf("%02d:%02d:%02d", hour, minute, second)
+	if micros != 0 {
+		base += fmt.Sprintf(".%06d", micros)
+	}
+	if offset != nil {
+		seconds := int64(*offset)
+		sign := "+"
+		if seconds < 0 {
+			sign = "-"
+			seconds = -seconds
+		}
+		base += fmt.Sprintf("%s%02d:%02d", sign, seconds/3600, seconds%3600/60)
+		if seconds%60 != 0 {
+			base += fmt.Sprintf(":%02d", seconds%60)
+		}
+	}
+	return base
 }
