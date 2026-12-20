@@ -14,21 +14,21 @@
       "goarch": "arm64",
       "rust_target": "aarch64-apple-darwin",
       "asset": "gomonty-runtime-monty-v1.8.0-beta.2-a47011c1987a-1-darwin-arm64.zip",
-      "archive_sha256": "",
-      "archive_size": 0,
+      "archive_sha256": "b7ed0085a479b5537a708d76b3c1e9261586d964abe6861b69fe6b45ab441296",
+      "archive_size": 30160901,
       "files": [
         {
           "role": "library",
           "name": "libmonty_go_ffi.dylib",
-          "sha256": "",
-          "size": 0,
+          "sha256": "fe29ce3dd9ce2d9d682f6fb835966eb566b240f4f0b503f8136fb0c07cf144ad",
+          "size": 31576848,
           "executable": true
         },
         {
           "role": "worker",
           "name": "gomonty-worker",
-          "sha256": "",
-          "size": 0,
+          "sha256": "87c42091bda30927f9ff8b5fb71106cedc6170bbcb8b957831d01f0c86e3926b",
+          "size": 30816704,
           "executable": true
         }
       ]
@@ -39,21 +39,21 @@
       "goarch": "amd64",
       "rust_target": "x86_64-unknown-linux-gnu",
       "asset": "gomonty-runtime-monty-v1.8.0-beta.2-a47011c1987a-1-linux-amd64.zip",
-      "archive_sha256": "",
-      "archive_size": 0,
+      "archive_sha256": "32430bafbd45f483a6d4c649bb6822ae425b400fc49d775c1bc81026d1477c1e",
+      "archive_size": 33867562,
       "files": [
         {
           "role": "library",
           "name": "libmonty_go_ffi.so",
-          "sha256": "",
-          "size": 0,
+          "sha256": "440aaf81b271d725a6f4200abf59de83cdaa9cd7825e5d9360b506aa3232ed3a",
+          "size": 38323352,
           "executable": true
         },
         {
           "role": "worker",
           "name": "gomonty-worker",
-          "sha256": "",
-          "size": 0,
+          "sha256": "07cd1b2bda0570100c86fea5f753ba52230e3c8fd6f15aee1a55deea81ba7f0a",
+          "size": 36789064,
           "executable": true
         }
       ]
@@ -65,21 +65,21 @@
       "variant": "musl",
       "rust_target": "x86_64-unknown-linux-musl",
       "asset": "gomonty-runtime-monty-v1.8.0-beta.2-a47011c1987a-1-linux-amd64-musl.zip",
-      "archive_sha256": "",
-      "archive_size": 0,
+      "archive_sha256": "f33bb259dc81e259100c53bf21bc59ce880cf223907d0ce98ce7e68aa7f89fef",
+      "archive_size": 33589357,
       "files": [
         {
           "role": "library",
           "name": "libmonty_go_ffi.so",
-          "sha256": "",
-          "size": 0,
+          "sha256": "02e4c6934142a3c856c08aae6019ab19eeea5ed8b31de89590af3fa5a01fd2dd",
+          "size": 38440672,
           "executable": true
         },
         {
           "role": "worker",
           "name": "gomonty-worker",
-          "sha256": "",
-          "size": 0,
+          "sha256": "2c5493b001531e92e498cae233d7e069227ff4c2fe8b73076414ac81d3a26373",
+          "size": 36826600,
           "executable": true
         }
       ]
@@ -90,21 +90,21 @@
       "goarch": "arm64",
       "rust_target": "aarch64-unknown-linux-gnu",
       "asset": "gomonty-runtime-monty-v1.8.0-beta.2-a47011c1987a-1-linux-arm64.zip",
-      "archive_sha256": "",
-      "archive_size": 0,
+      "archive_sha256": "f6c35a5875fbc001fa1016e31f7aad0e719baf11e6c339981dcecc0bfbd7d539",
+      "archive_size": 31384911,
       "files": [
         {
           "role": "library",
           "name": "libmonty_go_ffi.so",
-          "sha256": "",
-          "size": 0,
+          "sha256": "98903bd5d6020a365a6033d0b1be0e8bfafddbb4f8b9512f0bd16724dfd1b14b",
+          "size": 32484976,
           "executable": true
         },
         {
           "role": "worker",
           "name": "gomonty-worker",
-          "sha256": "",
-          "size": 0,
+          "sha256": "5653f378ba27d76bd50678cf1ce4239600ff4a57aa20eff2f1c22d62da859a82",
+          "size": 31911440,
           "executable": true
         }
       ]
@@ -116,21 +116,21 @@
       "variant": "musl",
       "rust_target": "aarch64-unknown-linux-musl",
       "asset": "gomonty-runtime-monty-v1.8.0-beta.2-a47011c1987a-1-linux-arm64-musl.zip",
-      "archive_sha256": "",
-      "archive_size": 0,
+      "archive_sha256": "48cc4dcc16dbb54109fb2c73bc59fb7931457347e710d228bea2c23146258edd",
+      "archive_size": 31461035,
       "files": [
         {
           "role": "library",
           "name": "libmonty_go_ffi.so",
-          "sha256": "",
-          "size": 0,
+          "sha256": "874da1fcedfe6c1ccb03ab12224b9202663f12d1b909f2883b266dddb74ff0ba",
+          "size": 32591296,
           "executable": true
         },
         {
           "role": "worker",
           "name": "gomonty-worker",
-          "sha256": "",
-          "size": 0,
+          "sha256": "51045673b50d8cf9e4e8b5151f00595dffdcdaf815530c5a4e63a649c90d1aad",
+          "size": 31935768,
           "executable": true
         }
       ]
@@ -141,25 +141,24 @@
       "goarch": "amd64",
       "rust_target": "x86_64-pc-windows-msvc",
       "asset": "gomonty-runtime-monty-v1.8.0-beta.2-a47011c1987a-1-windows-amd64.zip",
-      "archive_sha256": "",
-      "archive_size": 0,
+      "archive_sha256": "b2da9ef580849deacb2e9e5ad8e6439d72fc3a27bd1c991969046d2269385699",
+      "archive_size": 34060335,
       "files": [
         {
           "role": "library",
           "name": "monty_go_ffi.dll",
-          "sha256": "",
-          "size": 0,
+          "sha256": "1b52d6318691ab9834cc99d5a19f796491365538ad9439f9c30f8fcdedcc1d62",
+          "size": 40884224,
           "executable": false
         },
         {
           "role": "worker",
           "name": "gomonty-worker.exe",
-          "sha256": "",
-          "size": 0,
+          "sha256": "fd9a376986e85c13be7ef0822530d2719653590dffba031ca16adca03a13cd9c",
+          "size": 39612928,
           "executable": true
         }
       ]
     }
-  ],
-  "build_only": true
+  ]
 }
