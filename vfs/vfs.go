@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	stdfs "io/fs"
+	"os"
 	"path"
 	"sort"
 	"strings"
@@ -16,6 +17,7 @@ import (
 )
 
 // FileSystem is the typed OS surface expected by the Monty Go bindings.
+// Writes return bytes written. Handler converts text counts to Python characters.
 type FileSystem interface {
 	Exists(path string) (bool, error)
 	IsFile(path string) (bool, error)
@@ -165,7 +167,7 @@ func HandlerWithClock(fileSystem FileSystem, environment Environment, clock Cloc
 			if err != nil {
 				return monty.Raise(mapError(err)), nil
 			}
-			return monty.Return(monty.Int(int64(written))), nil
+			return textWritten(text, written)
 		case monty.OSPathAppendText:
 			pathValue, err := pathArg(call.Args, 0)
 			if err != nil {
@@ -179,7 +181,7 @@ func HandlerWithClock(fileSystem FileSystem, environment Environment, clock Cloc
 			if err != nil {
 				return monty.Raise(mapError(err)), nil
 			}
-			return monty.Return(monty.Int(int64(written))), nil
+			return textWritten(text, written)
 		case monty.OSPathWriteBytes:
 			pathValue, err := pathArg(call.Args, 0)
 			if err != nil {
@@ -315,7 +317,7 @@ func HandlerWithClock(fileSystem FileSystem, environment Environment, clock Cloc
 			if err != nil {
 				return monty.Raise(mapError(err)), nil
 			}
-			return monty.Return(monty.String(resolved)), nil
+			return monty.Return(monty.PathValue(monty.Path(resolved))), nil
 		case monty.OSPathAbsolute:
 			pathValue, err := pathArg(call.Args, 0)
 			if err != nil {
@@ -325,7 +327,7 @@ func HandlerWithClock(fileSystem FileSystem, environment Environment, clock Cloc
 			if err != nil {
 				return monty.Raise(mapError(err)), nil
 			}
-			return monty.Return(monty.String(absolute)), nil
+			return monty.Return(monty.PathValue(monty.Path(absolute))), nil
 		case monty.OSGetenv:
 			key, err := stringArg(call.Args, 0)
 			if err != nil {
@@ -504,7 +506,7 @@ func (fs *MemoryFS) ReadText(pathValue string) (string, error) {
 		return "", err
 	}
 	if !utf8.Valid(entry.data) {
-		return "", &stdfs.PathError{Op: "read_text", Path: pathValue, Err: syscall.EILSEQ}
+		return "", &stdfs.PathError{Op: "read_text", Path: pathValue, Err: invalidUTF8(entry.data)}
 	}
 	return string(entry.data), nil
 }
@@ -545,10 +547,6 @@ func (fs *MemoryFS) Mkdir(pathValue string, parents bool, existOK bool) error {
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
 	normalized := normalizePath(pathValue)
-	if normalized == "/" {
-		return nil
-	}
-
 	if existing := fs.entries[normalized]; existing != nil {
 		if existing.kind == entryKindDirectory && existOK {
 			return nil
@@ -566,6 +564,11 @@ func (fs *MemoryFS) Mkdir(pathValue string, parents bool, existOK bool) error {
 			return &stdfs.PathError{Op: "mkdir", Path: parent, Err: syscall.ENOTDIR}
 		}
 	} else {
+		for dir := parent; dir != "/"; dir = path.Dir(dir) {
+			if entry := fs.entries[dir]; entry != nil && entry.kind != entryKindDirectory {
+				return &stdfs.PathError{Op: "mkdir", Path: pathValue, Err: syscall.ENOTDIR}
+			}
+		}
 		fs.ensureParents(normalized)
 	}
 
@@ -648,26 +651,46 @@ func (fs *MemoryFS) Stat(pathValue string) (monty.StatResult, error) {
 	return entry.stat, nil
 }
 
-// Rename renames a file or directory.
+// Rename follows POSIX replacement rules for files and empty directories.
 func (fs *MemoryFS) Rename(oldPath string, newPath string) error {
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
 	oldNormalized := normalizePath(oldPath)
 	newNormalized := normalizePath(newPath)
+	fail := func(err error) error {
+		return &os.LinkError{Op: "rename", Old: oldPath, New: newPath, Err: err}
+	}
 	existingEntry := fs.entries[oldNormalized]
 	if existingEntry == nil {
-		return &stdfs.PathError{Op: "rename", Path: oldPath, Err: stdfs.ErrNotExist}
+		return fail(stdfs.ErrNotExist)
 	}
-	if _, exists := fs.entries[newNormalized]; exists {
-		return &stdfs.PathError{Op: "rename", Path: newPath, Err: stdfs.ErrExist}
+	if oldNormalized == newNormalized {
+		return nil
+	}
+	if oldNormalized == "/" || newNormalized == "/" || strings.HasPrefix(newNormalized, oldNormalized+"/") {
+		return fail(syscall.EINVAL)
+	}
+	if dst := fs.entries[newNormalized]; dst != nil {
+		switch {
+		case dst.kind == entryKindDirectory && existingEntry.kind != entryKindDirectory:
+			return fail(syscall.EISDIR)
+		case dst.kind != entryKindDirectory && existingEntry.kind == entryKindDirectory:
+			return fail(syscall.ENOTDIR)
+		case dst.kind == entryKindDirectory:
+			for child := range fs.entries {
+				if path.Dir(child) == newNormalized {
+					return fail(syscall.ENOTEMPTY)
+				}
+			}
+		}
 	}
 	parent := path.Dir(newNormalized)
 	parentEntry := fs.entries[parent]
 	if parentEntry == nil {
-		return &stdfs.PathError{Op: "rename", Path: parent, Err: stdfs.ErrNotExist}
+		return fail(stdfs.ErrNotExist)
 	}
 	if parentEntry.kind != entryKindDirectory {
-		return &stdfs.PathError{Op: "rename", Path: parent, Err: syscall.ENOTDIR}
+		return fail(syscall.ENOTDIR)
 	}
 
 	updates := make(map[string]*entry)
@@ -828,6 +851,13 @@ func (fs *MemoryFS) appendFile(pathValue string, data []byte) (int, error) {
 	return len(data), nil
 }
 
+func textWritten(text string, n int) (monty.Result, error) {
+	if n < 0 || n > len(text) || (n < len(text) && !utf8.RuneStart(text[n])) {
+		return monty.Raise(mapError(errors.New("invalid UTF-8 write count"))), nil
+	}
+	return monty.Return(monty.Int(int64(utf8.RuneCountInString(text[:n])))), nil
+}
+
 func appendText(fileSystem FileSystem, pathValue string, data string) (int, error) {
 	if appender, ok := fileSystem.(AppendFileSystem); ok {
 		return appender.AppendText(pathValue, data)
@@ -863,27 +893,25 @@ func appendBytes(fileSystem FileSystem, pathValue string, data []byte) (int, err
 
 func prepareOpen(fileSystem FileSystem, pathValue string, mode string) error {
 	switch mode {
-	case "r", "rb", "r+", "rb+":
+	case "r", "rb", "r+", "rb+", "a", "ab", "a+", "ab+":
 		exists, err := fileSystem.Exists(pathValue)
 		if err != nil {
 			return err
 		}
 		if !exists {
+			if mode[0] == 'a' {
+				_, err = fileSystem.WriteBytes(pathValue, nil)
+				return err
+			}
 			return &stdfs.PathError{Op: "open", Path: pathValue, Err: stdfs.ErrNotExist}
 		}
-		return nil
+		dir, err := fileSystem.IsDir(pathValue)
+		if err == nil && dir {
+			return &stdfs.PathError{Op: "open", Path: pathValue, Err: syscall.EISDIR}
+		}
+		return err
 	case "w", "wb", "w+", "wb+":
 		_, err := fileSystem.WriteBytes(pathValue, nil)
-		return err
-	case "a", "ab", "a+", "ab+":
-		exists, err := fileSystem.Exists(pathValue)
-		if err != nil {
-			return err
-		}
-		if exists {
-			return nil
-		}
-		_, err = fileSystem.WriteBytes(pathValue, nil)
 		return err
 	default:
 		return errors.New("unsupported open mode")
@@ -935,14 +963,25 @@ func pathArg(args []monty.Value, index int) (string, error) {
 		return "", errors.New("missing path argument")
 	}
 	value := args[index]
+	var name string
 	switch value.Kind() {
 	case "path":
-		return string(value.Raw().(monty.Path)), nil
+		name = string(value.Raw().(monty.Path))
 	case "string":
-		return value.Raw().(string), nil
+		name = value.Raw().(string)
 	default:
 		return "", errors.New("path argument must be a path or string")
 	}
+	// Monty uses POSIX virtual paths even on Windows.
+	if len(name) > 4096 {
+		return "", &stdfs.PathError{Op: "path", Path: name, Err: syscall.ENAMETOOLONG}
+	}
+	for part := range strings.SplitSeq(name, "/") {
+		if len(part) > 255 {
+			return "", &stdfs.PathError{Op: "path", Path: name, Err: syscall.ENAMETOOLONG}
+		}
+	}
+	return name, nil
 }
 
 func stringArg(args []monty.Value, index int) (string, error) {
@@ -981,29 +1020,4 @@ func boolKwarg(kwargs monty.Dict, name string, defaultValue bool) (bool, error) 
 		return pair.Value.Raw().(bool), nil
 	}
 	return defaultValue, nil
-}
-
-func mapError(err error) monty.Exception {
-	switch {
-	case err == nil:
-		return monty.Exception{Type: "RuntimeError"}
-	case errors.Is(err, stdfs.ErrNotExist):
-		message := err.Error()
-		return monty.Exception{Type: "FileNotFoundError", Arg: &message}
-	case errors.Is(err, stdfs.ErrExist):
-		message := err.Error()
-		return monty.Exception{Type: "FileExistsError", Arg: &message}
-	case errors.Is(err, syscall.EISDIR):
-		message := err.Error()
-		return monty.Exception{Type: "IsADirectoryError", Arg: &message}
-	case errors.Is(err, syscall.ENOTDIR):
-		message := err.Error()
-		return monty.Exception{Type: "NotADirectoryError", Arg: &message}
-	case errors.Is(err, syscall.EILSEQ):
-		message := err.Error()
-		return monty.Exception{Type: "UnicodeDecodeError", Arg: &message}
-	default:
-		message := err.Error()
-		return monty.Exception{Type: "OSError", Arg: &message}
-	}
 }

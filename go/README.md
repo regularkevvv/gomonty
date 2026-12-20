@@ -162,7 +162,13 @@ value, err := runner.Run(ctx, monty.RunOptions{
 })
 ```
 
-`vfs.Handler` maps common Go filesystem errors into Python-style exceptions such as `FileNotFoundError`.
+`vfs.Handler` maps common Go filesystem errors into Python exceptions such as
+`FileNotFoundError`. It accepts virtual POSIX paths up to 4096 bytes with
+components up to 255 bytes. Filesystem backends return the number of bytes
+written. The handler reports characters for text writes and bytes for binary
+writes. `MemoryFS.Rename` replaces an existing file with a file or an empty
+directory with a directory. Backends can implement `vfs.PositionalFileSystem`
+and `vfs.ExclusiveFileSystem` to support those operations.
 
 ## Values and Results
 
@@ -195,13 +201,8 @@ Host callbacks return `monty.Result`:
 - `monty.Return(value)` for success
 - `monty.Raise(monty.Exception{...})` to raise a Python exception
 - `monty.Pending(waiter)` for async work
-- `monty.NotHandled()` to decline an OS call and let Monty apply its own fallback
-
-An OS handler can return a `ModuleValue` for `OSImport` or a dictionary of
-stub strings for `OSImportStubs`. The built-in VFS handles file and clock
-requests. It delegates unknown requests to Monty. Custom filesystems can
-implement `vfs.PositionalFileSystem` and `vfs.ExclusiveFileSystem` when their
-backend supports those operations.
+- `monty.NotHandled()` to decline an OS call or report an undefined name
+- `monty.ReturnModuleFile(file)` for a virtual import with a search path
 
 A class or instance without an ID receives a fresh UUID. Reuse one `Class`
 for all instances of a type. The `Methods` map stays in Go. A method handler
@@ -227,6 +228,65 @@ p := monty.InstanceValue(monty.Instance{
 })
 // Pass p in RunOptions.Inputs or FeedOptions.Inputs and evaluate p.sum().
 ```
+
+## Resolving names and properties
+
+Set `RunOptions.Lookup` or `FeedOptions.Lookup` to provide globals and lazy
+attributes. For a global, `ObjectID` is empty and registered functions take
+priority. For a property it identifies the host object. Check both fields
+before returning a value. Monty can cache global names and asks the host
+again each time it reads a lazy attribute.
+
+```go
+lookup := func(ctx context.Context, q monty.NameLookup) (monty.Result, error) {
+    if q.ObjectID == "" && q.VariableName == "answer" {
+        return monty.Return(monty.Int(42)), nil
+    }
+    return monty.NotHandled(), nil
+}
+// Pass lookup in RunOptions.Lookup or FeedOptions.Lookup.
+```
+
+Use `Return(None())` for a defined Python `None`. Use `NotHandled()` for an
+absent name or property. Use `Raise` when resolving it failed. For example, a
+property that raises `KeyError` still raises through `hasattr` or `getattr`
+with a default. A lookup cannot return a pending future.
+
+## Virtual imports
+
+Set `WorkingDirectory` to an absolute virtual directory on a run, start or
+feed. A fresh session starts at `/`. A REPL keeps its directory until you
+change it. No host directory is mounted automatically.
+
+For `OSImport`, an OS handler can return a `ModuleValue` or supply source.
+Match the requested name and search path against files you allow. For a
+request for `answer` in `/app`, the handler can return the following result.
+
+```go
+return monty.ReturnModuleFile(monty.ModuleFile{
+    Path: "/app/answer.py", Source: "count = 40",
+}), nil
+```
+
+When stepping manually, use `Snapshot.ResumeModuleFile`. A type-checked REPL
+can first ask for `OSImportStubs` with a single list of module names. Answer
+with a dictionary mapping names to stub text, such as `"answer"` to
+`"count: int"`. A module file requires a separate name and search path.
+See the [typed import test](../import_test.go) for both handlers and recovery
+from a type error. The built-in VFS declines unknown requests.
+
+## Local time
+
+`CompileOptions.TimeZone` and `ReplOptions.TimeZone` accept IANA names such as
+`"America/New_York"`. The default is UTC. Monty uses the session zone for
+local conversions, including daylight saving transitions. Dumps retain the
+zone name. By default, host clock callbacks supply `date.today()`, `datetime.now()`
+and `time.time()`. When using `vfs.HandlerWithClock`, have the clock return
+time in the session's location for consistent local calendar values.
+Set `UseSystemClock: true` to read the worker clock directly. Choose this for
+named zones when code depends on `time.timezone`, `altzone`, `tzname` or
+`daylight`. Monty initializes those values at import and cannot pause then
+to ask a host clock for the current time.
 
 ## Async External Functions
 
@@ -257,6 +317,8 @@ only explicit arguments. Its `ObjectID` identifies the receiver. A name lookup
 with an object ID requests a lazy attribute. `Position` uses half-open UTF-8
 byte offsets in `Position.Filename`. For a one-shot runner, callbacks and
 tracebacks use `ScriptName`. REPL feeds keep their individual names.
+Answer a `NameLookupSnapshot` with `ResumeValue`, `ResumeUndefined` or
+`ResumeException` according to the outcome of the lookup.
 Use `ResumeNotFound` for an unknown function and `ResumeNotHandled` for an
 unserved OS request. For `SystemSleep`, wait the capped duration, then return
 `None` or resolve an asynchronous sleep as a future.

@@ -12,6 +12,85 @@ type fixedClock struct{ value time.Time }
 
 func (clock fixedClock) Now() time.Time { return clock.value }
 
+func TestTextAndBinaryWriteCounts(t *testing.T) {
+	for _, optimized := range []bool{false, true} {
+		fs := NewMemoryFS()
+		var backend FileSystem = fs
+		if !optimized {
+			backend = struct{ FileSystem }{fs}
+		}
+		handler := Handler(backend, nil)
+		for _, tc := range []struct {
+			op   monty.OSFunction
+			data monty.Value
+			want int64
+		}{
+			{monty.OSPathWriteText, monty.String("aβ🙂"), 3},
+			{monty.OSPathAppendText, monty.String("🙂"), 1},
+			{monty.OSPathWriteBytes, monty.Bytes([]byte("aβ🙂")), 7},
+			{monty.OSPathAppendBytes, monty.Bytes([]byte("🙂")), 4},
+		} {
+			r, err := handler(t.Context(), monty.OSCall{Function: tc.op, Args: []monty.Value{monty.PathValue("/utf8"), tc.data}})
+			if err != nil || r.Value().Raw() != tc.want {
+				t.Fatalf("%s (optimized %v) = %v, %v", tc.op, optimized, r, err)
+			}
+		}
+		got, err := fs.ReadText("/utf8")
+		if err != nil || got != "aβ🙂🙂" {
+			t.Fatalf("file = %q, %v", got, err)
+		}
+	}
+}
+
+func TestMemoryFSRenameReplacement(t *testing.T) {
+	fs := NewMemoryFS()
+	fs.AddText("/src/value", "new")
+	fs.AddText("/dst/value", "old")
+	for _, target := range []string{"/dst", "/src/child", "/dst/value", "/"} {
+		if err := fs.Rename("/src", target); err == nil {
+			t.Fatalf("renamed directory to %q", target)
+		}
+	}
+	if err := fs.Rename("/src/value", "/dst/value"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := fs.ReadText("/dst/value"); err != nil || got != "new" {
+		t.Fatalf("replacement = %q, %v", got, err)
+	}
+	if err := fs.Rename("/dst", "/src"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := fs.ReadText("/src/value"); err != nil || got != "new" {
+		t.Fatalf("moved = %q, %v", got, err)
+	}
+	if err := fs.Mkdir("/src/value/child/more", true, true); err == nil {
+		t.Fatal("mkdir created directories inside a file")
+	}
+}
+
+func TestVirtualPathAndDecodeErrors(t *testing.T) {
+	fs := NewMemoryFS()
+	handler := Handler(fs, nil)
+	for _, tc := range []struct {
+		bytes      []byte
+		kind, want string
+	}{
+		{nil, "FileNotFoundError", "[Errno 2] No such file or directory: '/bad'"},
+		{[]byte("β\xff"), "UnicodeDecodeError", "'utf-8' codec can't decode byte 0xff in position 2: invalid start byte"},
+		{[]byte("a\xe2!"), "UnicodeDecodeError", "'utf-8' codec can't decode byte 0xe2 in position 1: invalid continuation byte"},
+		{[]byte("a\xe2\x82"), "UnicodeDecodeError", "'utf-8' codec can't decode bytes in position 1-2: unexpected end of data"},
+	} {
+		if tc.bytes != nil {
+			fs.AddBytes("/bad", tc.bytes)
+		}
+		r, err := handler(t.Context(), monty.OSCall{Function: monty.OSPathReadText, Args: []monty.Value{monty.PathValue("/bad")}})
+		ex, ok := r.Raised()
+		if err != nil || !ok || ex.Type != tc.kind || ex.Arg == nil || *ex.Arg != tc.want {
+			t.Fatalf("error for %x = %v, %v", tc.bytes, ex, err)
+		}
+	}
+}
+
 func TestMemoryFSReadWriteRename(t *testing.T) {
 	fileSystem := NewMemoryFS()
 	fileSystem.AddText("/config.txt", "alpha")

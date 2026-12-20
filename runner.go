@@ -273,8 +273,9 @@ func (r *Runner) start(ctx context.Context, opts StartOptions, print PrintCallba
 func (r *Runner) Run(ctx context.Context, opts RunOptions) (Value, error) {
 	receivers := make(receiverRegistry)
 	progress, err := r.start(ctx, StartOptions{
-		Inputs: opts.Inputs,
-		Limits: opts.Limits,
+		WorkingDirectory: opts.WorkingDirectory,
+		Inputs:           opts.Inputs,
+		Limits:           opts.Limits,
 	}, opts.Print, receivers)
 	if err != nil {
 		return Value{}, err
@@ -282,6 +283,7 @@ func (r *Runner) Run(ctx context.Context, opts RunOptions) (Value, error) {
 	return dispatchLoop(ctx, progress, dispatchConfig{
 		receivers: receivers,
 		functions: opts.Functions,
+		lookup:    opts.Lookup,
 		os:        opts.OS,
 		print:     opts.Print,
 	})
@@ -354,8 +356,9 @@ func (r *Repl) feedStart(ctx context.Context, code string, opts FeedStartOptions
 // FeedRun executes a REPL snippet through the high-level host callback loop.
 func (r *Repl) FeedRun(ctx context.Context, code string, opts FeedOptions) (Value, error) {
 	progress, err := r.feedStart(ctx, code, FeedStartOptions{
-		Inputs:        opts.Inputs,
-		SkipTypeCheck: opts.SkipTypeCheck,
+		WorkingDirectory: opts.WorkingDirectory,
+		Inputs:           opts.Inputs,
+		SkipTypeCheck:    opts.SkipTypeCheck,
 	}, opts.Print)
 	if err != nil {
 		return Value{}, err
@@ -363,6 +366,7 @@ func (r *Repl) FeedRun(ctx context.Context, code string, opts FeedOptions) (Valu
 	return dispatchLoop(ctx, progress, dispatchConfig{
 		receivers: r.state.receivers,
 		functions: opts.Functions,
+		lookup:    opts.Lookup,
 		os:        opts.OS,
 		print:     opts.Print,
 	})
@@ -436,6 +440,28 @@ func (s *Snapshot) ResumeNotHandled(ctx context.Context) (Progress, error) {
 	return s.progressBase.resumeCall(ctx, payload, nil)
 }
 
+// ResumeModuleFile answers an import with the contents of a virtual file.
+func (s *Snapshot) ResumeModuleFile(ctx context.Context, file ModuleFile) (Progress, error) {
+	if !s.acceptsModuleFile() {
+		return nil, errModuleFile
+	}
+	payload, err := marshalWire(wireCallResult{Kind: wireCallResultModuleFile, ModuleFile: &file})
+	if err != nil {
+		return nil, err
+	}
+	return s.progressBase.resumeCall(ctx, payload, nil)
+}
+
+var errModuleFile = errors.New("a module file can only answer an import with a search path")
+
+func (s *Snapshot) acceptsModuleFile() bool {
+	if !s.IsOSFunction || len(s.Args) != 2 || (OSFunction(s.FunctionName) != OSImport && OSFunction(s.FunctionName) != OSImportStubs) {
+		return false
+	}
+	dirs, ok := s.Args[1].Raw().([]Value)
+	return ok && len(dirs) > 0
+}
+
 // ResumePending resumes a function or OS snapshot with a pending future.
 func (s *Snapshot) ResumePending(ctx context.Context) (Progress, error) {
 	payload, err := marshalWire(wireCallResult{Kind: wireCallResultPending})
@@ -447,21 +473,21 @@ func (s *Snapshot) ResumePending(ctx context.Context) (Progress, error) {
 
 // ResumeValue resumes a name lookup with a resolved value.
 func (s *NameLookupSnapshot) ResumeValue(ctx context.Context, value Value) (Progress, error) {
-	wireResult, err := newWireLookupResult(value, nil)
-	if err != nil {
-		return nil, err
-	}
+	return s.resume(ctx, Return(value))
+}
 
-	payload, err := marshalWire(wireResult)
-	if err != nil {
-		return nil, err
-	}
-	return s.progressBase.resumeLookup(ctx, payload, nil)
+// ResumeException raises a host exception at the Python lookup site.
+func (s *NameLookupSnapshot) ResumeException(ctx context.Context, exception Exception) (Progress, error) {
+	return s.resume(ctx, Raise(exception))
 }
 
 // ResumeUndefined resumes a name lookup as undefined.
 func (s *NameLookupSnapshot) ResumeUndefined(ctx context.Context) (Progress, error) {
-	payload, err := marshalWire(wireLookupResult{Kind: wireLookupResultUndefined})
+	return s.resume(ctx, NotHandled())
+}
+
+func (s *NameLookupSnapshot) resume(ctx context.Context, result Result) (Progress, error) {
+	payload, err := lookupPayload(result, nil)
 	if err != nil {
 		return nil, err
 	}

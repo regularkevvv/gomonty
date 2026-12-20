@@ -158,7 +158,7 @@ func scan(ctx context.Context, fs FileSystem, call monty.OSCall) (monty.Result, 
 			return err
 		}
 		if relative == "" && !dir && !file && !link {
-			return stdfs.ErrNotExist
+			return &stdfs.PathError{Op: "scan", Path: name, Err: stdfs.ErrNotExist}
 		}
 		entries = append(entries, monty.TupleValue(monty.String(relative), monty.Bool(dir), monty.Bool(file), monty.Bool(link)))
 		if !dir || left == 0 || (link && !follow && relative != "") {

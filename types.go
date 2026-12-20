@@ -270,6 +270,19 @@ type Waiter interface {
 // ExternalFunction handles a host external function callback.
 type ExternalFunction func(context.Context, Call) (Result, error)
 
+// NameLookup identifies an unresolved global or a lazy host attribute.
+// ObjectID is empty for a global and identifies the receiver for an attribute.
+type NameLookup struct {
+	VariableName string
+	ObjectID     string
+	Position     SourceRange
+}
+
+// LookupHandler resolves names after registered global functions. Return a
+// value with Return, an exception with Raise, or NotHandled for a missing name.
+// Lookups are synchronous. A Go error becomes a Python exception.
+type LookupHandler func(context.Context, NameLookup) (Result, error)
+
 // MethodHandler handles a host class or instance method callback.
 type MethodHandler = ExternalFunction
 
@@ -294,6 +307,7 @@ const (
 	resultKindPending
 	resultKindNotHandled
 	resultKindNotFound
+	resultKindModuleFile
 )
 
 // Result is the explicit host callback result union.
@@ -301,10 +315,29 @@ const (
 // The zero value is treated as `Return(None())`, which keeps simple handlers
 // ergonomic while preserving an explicit pending/exception path.
 type Result struct {
-	kind      resultKind
-	value     Value
-	exception *Exception
-	waiter    Waiter
+	kind       resultKind
+	value      Value
+	exception  *Exception
+	waiter     Waiter
+	moduleFile *ModuleFile
+}
+
+// ModuleFile provides source for a virtual Python module or package.
+// Path is the virtual filename Monty will use for __file__ and tracebacks.
+type ModuleFile struct {
+	Path   string `msgpack:"path"`
+	Source string `msgpack:"source"`
+}
+
+// ReturnModuleFile answers an import with .py source, or a type checker's
+// file search with .pyi or .py source. The host chooses which files to serve.
+func ReturnModuleFile(file ModuleFile) Result {
+	return Result{kind: resultKindModuleFile, moduleFile: &file}
+}
+
+// ModuleFile returns the file supplied by ReturnModuleFile, if present.
+func (r Result) ModuleFile() (*ModuleFile, bool) {
+	return r.moduleFile, r.kind == resultKindModuleFile
 }
 
 // Return constructs a successful callback result.
@@ -323,11 +356,11 @@ func Raise(exception Exception) Result {
 	}
 }
 
-// NotHandled asks Monty to apply the OS operation's own fallback, for
-// example ModuleNotFoundError for an import. Only valid in an OS handler.
+// NotHandled declines an OS request or reports an undefined name to Monty.
+// Only OS and lookup handlers may decline a request.
 func NotHandled() Result { return Result{kind: resultKindNotHandled} }
 
-// IsNotHandled reports whether the OS handler declined the request.
+// IsNotHandled reports whether a handler declined the request.
 func (r Result) IsNotHandled() bool { return r.kind == resultKindNotHandled }
 
 // Pending constructs a callback result backed by a waiter.
@@ -371,8 +404,12 @@ type AssertMessageAnnotations uint32
 
 // CompileOptions configures runner compilation.
 type CompileOptions struct {
-	ScriptName     string
-	Inputs         []string
+	ScriptName string
+	Inputs     []string
+	// TimeZone is the IANA name for local time conversions. Empty means UTC.
+	TimeZone string
+	// UseSystemClock reads the worker clock instead of calling the OS handler.
+	UseSystemClock bool
 	TypeCheck      bool
 	TypeCheckStubs string
 	// TypeCheckFormat selects full (default), concise, azure, json, jsonlines,
@@ -384,14 +421,20 @@ type CompileOptions struct {
 
 // StartOptions configures low-level runner execution.
 type StartOptions struct {
-	Inputs map[string]Value
-	Limits *ResourceLimits
+	// WorkingDirectory is an absolute virtual path. Empty starts at /.
+	WorkingDirectory string
+	Inputs           map[string]Value
+	Limits           *ResourceLimits
 }
 
 // ReplOptions configures REPL construction.
 type ReplOptions struct {
-	ScriptName     string
-	Limits         *ResourceLimits
+	ScriptName string
+	Limits     *ResourceLimits
+	// TimeZone is the IANA name for local time conversions. Empty means UTC.
+	TimeZone string
+	// UseSystemClock reads the worker clock instead of calling the OS handler.
+	UseSystemClock bool
 	TypeCheck      bool
 	TypeCheckStubs string
 	// TypeCheckFormat selects full (default), concise, azure, json, jsonlines,
@@ -403,26 +446,34 @@ type ReplOptions struct {
 
 // FeedStartOptions configures low-level REPL snippet execution.
 type FeedStartOptions struct {
-	Inputs        map[string]Value
-	SkipTypeCheck bool
+	// WorkingDirectory changes the virtual directory. Empty preserves it.
+	WorkingDirectory string
+	Inputs           map[string]Value
+	SkipTypeCheck    bool
 }
 
 // RunOptions configures the high-level runner helper loop.
 type RunOptions struct {
-	Inputs    map[string]Value
-	Functions map[string]ExternalFunction
-	OS        OSHandler
-	Print     PrintCallback
-	Limits    *ResourceLimits
+	// WorkingDirectory is an absolute virtual path. Empty starts at /.
+	WorkingDirectory string
+	Inputs           map[string]Value
+	Functions        map[string]ExternalFunction
+	Lookup           LookupHandler
+	OS               OSHandler
+	Print            PrintCallback
+	Limits           *ResourceLimits
 }
 
 // FeedOptions configures the high-level REPL helper loop.
 type FeedOptions struct {
-	Inputs        map[string]Value
-	Functions     map[string]ExternalFunction
-	OS            OSHandler
-	Print         PrintCallback
-	SkipTypeCheck bool
+	// WorkingDirectory changes the virtual directory. Empty preserves it.
+	WorkingDirectory string
+	Inputs           map[string]Value
+	Functions        map[string]ExternalFunction
+	Lookup           LookupHandler
+	OS               OSHandler
+	Print            PrintCallback
+	SkipTypeCheck    bool
 }
 
 // None returns the Python None value.

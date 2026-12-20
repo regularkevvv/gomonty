@@ -9,6 +9,7 @@ import (
 
 type dispatchConfig struct {
 	functions map[string]ExternalFunction
+	lookup    LookupHandler
 	receivers receiverRegistry
 	os        OSHandler
 	print     PrintCallback
@@ -41,6 +42,9 @@ func dispatchLoop(ctx context.Context, progress Progress, cfg dispatchConfig) (V
 			if err != nil {
 				return Value{}, restoreProgressOwner(current, err)
 			}
+			if result.kind == resultKindModuleFile && !current.acceptsModuleFile() {
+				return Value{}, restoreProgressOwner(current, errModuleFile)
+			}
 			if result.wirePending() {
 				waiters[current.CallID] = result.waiterValue()
 			}
@@ -57,16 +61,8 @@ func dispatchLoop(ctx context.Context, progress Progress, cfg dispatchConfig) (V
 				return Value{}, err
 			}
 		case *NameLookupSnapshot:
-			response := wireLookupResult{Kind: wireLookupResultUndefined}
-			// A lazy attribute must never resolve to an unrelated global function.
-			if current.ObjectID == "" && cfg.functions[current.VariableName] != nil {
-				var err error
-				response, err = newWireLookupResult(FunctionValue(Function{Name: current.VariableName}), cfg.receivers)
-				if err != nil {
-					return Value{}, restoreProgressOwner(current, err)
-				}
-			}
-			payload, err := marshalWire(response)
+			result := dispatchLookup(ctx, current, cfg)
+			payload, err := lookupPayload(result, cfg.receivers)
 			if err != nil {
 				return Value{}, restoreProgressOwner(current, err)
 			}
@@ -101,6 +97,23 @@ func dispatchLoop(ctx context.Context, progress Progress, cfg dispatchConfig) (V
 			return Value{}, fmt.Errorf("unsupported progress type %T", current)
 		}
 	}
+}
+
+func dispatchLookup(ctx context.Context, snapshot *NameLookupSnapshot, cfg dispatchConfig) Result {
+	// A lazy attribute must never resolve to an unrelated global function.
+	if snapshot.ObjectID == "" && cfg.functions[snapshot.VariableName] != nil {
+		return Return(FunctionValue(Function{Name: snapshot.VariableName}))
+	}
+	if cfg.lookup == nil {
+		return NotHandled()
+	}
+	result, err := cfg.lookup(ctx, NameLookup{
+		VariableName: snapshot.VariableName, ObjectID: snapshot.ObjectID, Position: snapshot.Position,
+	})
+	if err != nil {
+		return Raise(exceptionFromError(err))
+	}
+	return result
 }
 
 type sleepWaiter struct{ deadline time.Time }
@@ -142,17 +155,24 @@ func dispatchSnapshot(ctx context.Context, snapshot *Snapshot, cfg dispatchConfi
 	if call.IsMethodCall {
 		receiver := cfg.receivers[call.ObjectID]
 		var methods map[string]MethodHandler
+		var className string
 		switch obj := receiver.data.(type) {
 		case Instance:
 			methods = obj.Methods
+			className = obj.Class.Name
 		case Class:
 			methods = obj.Methods
+			className = obj.Name
 		case Dataclass:
 			methods = obj.Methods
+			className = obj.Name
 		}
 		handler = methods[call.FunctionName]
 		if handler == nil {
 			message := fmt.Sprintf("host object has no method %q", call.FunctionName)
+			if className != "" {
+				message = fmt.Sprintf("'%s' object has no attribute '%s'", className, call.FunctionName)
+			}
 			return Raise(Exception{Type: "AttributeError", Arg: &message}), nil
 		}
 		// Preserve the high-level method callback convention that self is args[0].
@@ -164,7 +184,7 @@ func dispatchSnapshot(ctx context.Context, snapshot *Snapshot, cfg dispatchConfi
 	}
 	result, err := normalizeCallbackResult(handler(ctx, call))
 	if result.IsNotHandled() {
-		return Result{}, errors.New("only OS calls can be declined")
+		return Result{}, errors.New("only OS calls and name lookups can be declined")
 	}
 	return result, err
 }
@@ -199,7 +219,7 @@ func waitForFutureResults(ctx context.Context, pending []uint32, waiters map[uin
 		return nil, ctx.Err()
 	case ready := <-outcomes:
 		delete(waiters, ready.callID)
-		if ready.result.wirePending() || ready.result.IsNotHandled() {
+		if ready.result.kind != resultKindReturn && ready.result.kind != resultKindException {
 			return nil, fmt.Errorf("waiter %d must return a value or exception", ready.callID)
 		}
 		return map[uint32]Result{ready.callID: ready.result}, nil

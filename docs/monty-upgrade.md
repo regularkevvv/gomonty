@@ -59,7 +59,8 @@ The bridge now restores `ScriptName` in one-shot frames and tells Monty when
 a function is missing so it raises `NameError` at the original call site.
 Real REPL feeds and nested `eval` or `exec` frames retain their own names.
 
-`make check-monty` compares 194 full Go tracebacks to the pinned Rust
+`make check-monty` runs all 899 Python programs at the pin through the Go
+API. It compares 194 full Go tracebacks to the pinned Rust
 `MontyRun::start` and `resume` APIs. On six missing functions, Monty's
 [non-interactive run](https://github.com/pydantic/monty/blob/a47011c1987a52f023ee0e4d2abbc982fde29fbc/crates/monty/src/run.rs#L750-L771)
 rewinds the instruction pointer to underline only the name. Its
@@ -67,9 +68,26 @@ rewinds the instruction pointer to underline only the name. Its
 underlines the whole call. The comparison uses the callback path for both
 implementations, with no changes to the rendered text.
 
-Ten other traceback cases depend on upstream-specific host functions or
-mounted files. The Go suite exercises its own host functions and virtual
-filesystem separately.
+The [Go test host](../internal/montytest) runs the other 705 programs.
+These include ten more traceback checks, 127 expected exceptions, 12
+return-value checks, 451 programs that must finish without an error and
+92 programs that also specify internal reference counts. The Go API can
+check execution and Python assertions in that last group. Only upstream's
+instrumented builds can observe the heap counts.
+
+The remaining 13 programs check specific production behavior. Five request
+the test-only `gc` module, four require `sys.setrecursionlimit`, one calls
+`list._sync` and three exceed the suite's 256 MiB worker budget. The
+[fixture reader](../scripts/monty-cases.py) identifies these by filename.
+The test fails if a file disappears, runs successfully or fails with a
+different exception. These checks stop at the expected exception. The
+worker cannot exercise the rest of those programs.
+
+The upstream [host object fixture](https://github.com/pydantic/monty/blob/a47011c1987a52f023ee0e4d2abbc982fde29fbc/crates/monty/test_cases/dataclass__basic.py)
+exposes a third lookup outcome. A property can raise an exception. Reporting
+that property as missing would let `getattr` silently return a default.
+Go's [lookup handlers](../go/README.md#resolving-names-and-properties) and
+`NameLookupSnapshot.ResumeException` preserve the exception at the read site.
 
 ## Child exit signals
 
@@ -121,8 +139,16 @@ before an ordinary exception.
    `TypingError.Display` keeps its old signature but now returns the
    diagnostics already rendered by Monty. Set a separate `MaxTotalSleep`
    budget if programs can sleep. Host suspension time is excluded from
-   `MaxDuration`.
-5. For a rollback, install the previous Go module and matching CLI, prepare
+   `MaxDuration`. Use `MaxMemory` in bytes. The old `MaxAllocations` field
+   remains for source compatibility and has no effect.
+5. Review custom filesystem write counts and replacement behavior. Return
+   bytes written from the backend. The Go handler converts successful text
+   writes to character counts for Python. `MemoryFS.Rename` can now replace
+   a file or an empty directory of the same kind. Use a virtual
+   `WorkingDirectory` and serve only approved module sources. The [Go
+   guide](../go/README.md#virtual-imports) covers type stubs, host lookups
+   and the optional worker clock.
+6. For a rollback, install the previous Go module and matching CLI, prepare
    that version and recreate sessions from matching state or source. A downgrade
    cannot convert new dumps.
 
