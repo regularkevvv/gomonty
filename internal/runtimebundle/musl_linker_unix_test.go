@@ -11,6 +11,13 @@ import (
 	"testing"
 )
 
+func muslLinkerCommand(args ...string) *exec.Cmd {
+	// Go module ZIPs drop executable bits. Read the script through Bash so
+	// these tests exercise the linker without modifying the module cache.
+	script := filepath.Join("..", "..", "scripts", "musl-linker.sh")
+	return exec.Command("bash", append([]string{script}, args...)...)
+}
+
 func TestMuslLinkerEmbedsGCCRuntime(t *testing.T) {
 	t.Parallel()
 
@@ -22,8 +29,7 @@ func TestMuslLinkerEmbedsGCCRuntime(t *testing.T) {
 		t.Fatalf("write fake compiler: %v", err)
 	}
 
-	linkerPath := filepath.Join("..", "..", "scripts", "musl-linker.sh")
-	command := exec.Command(linkerPath, "input.o", "-Wl,-Bdynamic", "-lgcc_s", "-lc", "-shared")
+	command := muslLinkerCommand("input.o", "-Wl,-Bdynamic", "-lgcc_s", "-lc", "-shared")
 	command.Env = append(os.Environ(),
 		"GOMONTY_MUSL_CC="+compilerPath,
 		"GOMONTY_TEST_LINKER_ARGS="+argsPath,
@@ -52,8 +58,7 @@ func TestMuslLinkerEmbedsGCCRuntime(t *testing.T) {
 func TestMuslLinkerRequiresCompiler(t *testing.T) {
 	t.Parallel()
 
-	linkerPath := filepath.Join("..", "..", "scripts", "musl-linker.sh")
-	command := exec.Command(linkerPath, "input.o")
+	command := muslLinkerCommand("input.o")
 	command.Env = []string{"PATH=" + os.Getenv("PATH")}
 	output, err := command.CombinedOutput()
 	if err == nil {
