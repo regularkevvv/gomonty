@@ -87,10 +87,8 @@ type progressState struct {
 }
 
 type progressBase struct {
-	state      *progressState
-	scriptName string
-	isRepl     bool
-	Position   SourceRange
+	state    *progressState
+	Position SourceRange
 }
 
 // Close releases the native runner handle. It is safe to call more than once.
@@ -792,9 +790,38 @@ func progressFromResult(handle *ffi.Progress, payload []byte, owner *replState) 
 		return nil, fmt.Errorf("unsupported progress wire version %d, expected %d", desc.Version, wireVersion)
 	}
 
-	state := &progressState{
-		handle: handle,
-		owner:  owner,
+	if desc.Variant == wireProgressComplete {
+		if desc.Output == nil {
+			handle.Close()
+			if owner != nil {
+				owner.clear()
+			}
+			return nil, fmt.Errorf("complete progress payload is missing output")
+		}
+		output, err := desc.Output.toPublic()
+		if err != nil {
+			handle.Close()
+			if owner != nil {
+				owner.clear()
+			}
+			return nil, err
+		}
+		if owner != nil {
+			result := handle.TakeRepl()
+			handle.Close()
+			if result.Error != nil {
+				owner.clear()
+				return nil, newError(result.Error)
+			}
+			owner.restore(result.Repl)
+		} else {
+			handle.Close()
+		}
+		return &Complete{
+			Output:     output,
+			ScriptName: desc.ScriptName,
+			IsRepl:     desc.IsRepl,
+		}, nil
 	}
 	// The pool runs a one-shot program as its first feed. Expose the
 	// configured script name for that feed, while preserving names from
@@ -803,10 +830,8 @@ func progressFromResult(handle *ffi.Progress, payload []byte, owner *replState) 
 		desc.Position.Filename = desc.ScriptName
 	}
 	base := progressBase{
-		state:      state,
-		scriptName: desc.ScriptName,
-		isRepl:     desc.IsRepl,
-		Position:   desc.Position,
+		state:    &progressState{handle: handle, owner: owner},
+		Position: desc.Position,
 	}
 
 	switch desc.Variant {
@@ -841,40 +866,6 @@ func progressFromResult(handle *ffi.Progress, payload []byte, owner *replState) 
 		return &FutureSnapshot{
 			progressBase:   base,
 			pendingCallIDs: append([]uint32(nil), desc.PendingCallIDs...),
-		}, nil
-	case wireProgressComplete:
-		if desc.Output == nil {
-			handle.Close()
-			if owner != nil {
-				owner.clear()
-			}
-			return nil, fmt.Errorf("complete progress payload is missing output")
-		}
-		output, err := desc.Output.toPublic()
-		if err != nil {
-			handle.Close()
-			if owner != nil {
-				owner.clear()
-			}
-			return nil, err
-		}
-		if owner != nil {
-			result := handle.TakeRepl()
-			handle.Close()
-			state.handle = nil
-			if result.Error != nil {
-				owner.clear()
-				return nil, newError(result.Error)
-			}
-			owner.restore(result.Repl)
-		} else {
-			handle.Close()
-			state.handle = nil
-		}
-		return &Complete{
-			Output:     output,
-			ScriptName: desc.ScriptName,
-			IsRepl:     desc.IsRepl,
 		}, nil
 	default:
 		handle.Close()

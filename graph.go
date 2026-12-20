@@ -266,9 +266,9 @@ type decodedGraph []Value
 
 func decodeGraph(nodes []wireNode) (decodedGraph, error) {
 	g := make(decodedGraph, 0, len(nodes))
-	for i, node := range nodes {
+	for i := range nodes {
 		// A node can only refer to already validated entries.
-		value, err := g.decode(node)
+		value, err := g.decode(&nodes[i])
 		if err != nil {
 			return nil, fmt.Errorf("decode Monty node %d: %w", i, err)
 		}
@@ -319,6 +319,10 @@ func (g decodedGraph) pairs(ids [][2]uint32) (Dict, error) {
 }
 
 func (value wireValue) toPublic() (Value, error) {
+	if len(value.Nodes) == 1 && value.Root == 0 {
+		// A solitary node has no valid child references.
+		return decodedGraph(nil).decode(&value.Nodes[0])
+	}
 	g, err := decodeGraph(value.Nodes)
 	if err != nil {
 		return Value{}, err
@@ -349,7 +353,7 @@ func number(n *float64) float64 {
 	return *n
 }
 
-func (g decodedGraph) decode(node wireNode) (Value, error) {
+func (g decodedGraph) decode(node *wireNode) (Value, error) {
 	switch node.Kind {
 	case wireValueNone:
 		return None(), nil

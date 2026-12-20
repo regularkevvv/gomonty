@@ -17,6 +17,7 @@ name = "monty_go_ffi"
 crate-type = ["cdylib"]
 
 [dependencies]
+stacker = "0.1.25"
 tokio = { workspace = true }
 serde_bytes = { workspace = true }
 monty = { workspace = true }

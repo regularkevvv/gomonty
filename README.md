@@ -169,8 +169,9 @@ With a native runtime prepared, run the local Go-only benchmarks with:
 CGO_ENABLED=0 go test -run '^$' -bench BenchmarkMonty -benchmem
 ```
 
-This covers the parse-once/repeated-run benchmark cases plus
-`BenchmarkMontyEndToEnd` for parse-and-run in the loop.
+The main suite reuses a Go runner. Each run sends the program to a worker
+for execution. `BenchmarkMontyEndToEnd` also calls `New` in the timed loop,
+including the host-side compile check.
 
 There are also Go-specific benchmark suites for wrapper overhead:
 
@@ -198,9 +199,11 @@ By default the script writes profiles and `pprof -top` summaries to `/tmp/gomont
 
 Run `python3 scripts/compare-benchmarks.py --upstream ../monty` against a
 checkout of the pinned revision to exercise the ten shared benchmark cases.
-Upstream's optional `monty-bench` package needs a Python development install.
-Go includes process communication and the upstream Criterion harness runs
-Monty in process. Treat these comparisons as directional.
+Upstream's optional `monty-bench` package needs a Python development install
+with `venv` support. The script creates a temporary environment for the
+benchmark harness without installing any Python packages. Go includes
+process communication and the upstream Criterion harness runs Monty in
+process. Treat these comparisons as directional.
 
 ## Fuzzing
 

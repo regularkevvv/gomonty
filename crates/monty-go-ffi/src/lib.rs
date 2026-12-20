@@ -181,7 +181,7 @@ pub struct MontyGoOpResult {
     pub progress_payload: MontyGoBytes,
     pub error: *mut MontyGoError,
     pub repl: *mut MontyGoRepl,
-    /// MessagePack encoded `Vec<WirePrint>`.
+    /// MessagePack encoded `Vec<WirePrint>`, or a null buffer for no output.
     pub prints: MontyGoBytes,
 }
 
@@ -268,6 +268,9 @@ impl MontyGoOpResult {
 }
 
 fn encode_prints(prints: &[WirePrint]) -> MontyGoBytes {
+    if prints.is_empty() {
+        return MontyGoBytes::empty();
+    }
     rmp_serde::to_vec_named(prints).map_or_else(|_| MontyGoBytes::empty(), MontyGoBytes::from_vec)
 }
 
@@ -286,30 +289,42 @@ fn panic_error(payload: &Box<dyn Any + Send>) -> FfiError {
     FfiError::Api(format!("monty-go ffi panicked: {message}"))
 }
 
+/// Go can enter on a musl pthread with only 128 KiB of native stack.
+/// Recovery polls nested pool futures and can exhaust that stack before
+/// the worker receives a request. Grow on the same thread so borrowed
+/// buffers and the synchronous C ABI retain their original lifetimes.
+fn catch_ffi<T>(f: impl FnOnce() -> T) -> std::thread::Result<T> {
+    // Keep the large frames below the stack check, including under LTO.
+    #[inline(never)]
+    fn invoke<T>(f: impl FnOnce() -> T) -> T {
+        f()
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        stacker::maybe_grow(256 * 1024, 8 * 1024 * 1024, || invoke(f))
+    }))
+}
+
 fn catch_runner_result(f: impl FnOnce() -> MontyGoRunnerResult) -> MontyGoRunnerResult {
-    catch_unwind(AssertUnwindSafe(f))
-        .unwrap_or_else(|payload| MontyGoRunnerResult::err(panic_error(&payload)))
+    catch_ffi(f).unwrap_or_else(|payload| MontyGoRunnerResult::err(panic_error(&payload)))
 }
 
 fn catch_repl_result(f: impl FnOnce() -> MontyGoReplResult) -> MontyGoReplResult {
-    catch_unwind(AssertUnwindSafe(f))
-        .unwrap_or_else(|payload| MontyGoReplResult::err(panic_error(&payload)))
+    catch_ffi(f).unwrap_or_else(|payload| MontyGoReplResult::err(panic_error(&payload)))
 }
 
 fn catch_op_result(f: impl FnOnce() -> MontyGoOpResult) -> MontyGoOpResult {
-    catch_unwind(AssertUnwindSafe(f))
-        .unwrap_or_else(|payload| MontyGoOpResult::err(panic_error(&payload), None, &[]))
+    catch_ffi(f).unwrap_or_else(|payload| MontyGoOpResult::err(panic_error(&payload), None, &[]))
 }
 
 fn catch_error_result(f: impl FnOnce() -> *mut MontyGoError) -> *mut MontyGoError {
-    catch_unwind(AssertUnwindSafe(f)).unwrap_or_else(|payload| error_ptr(panic_error(&payload)))
+    catch_ffi(f).unwrap_or_else(|payload| error_ptr(panic_error(&payload)))
 }
 
 fn catch_bytes_result(
     error_out: *mut *mut MontyGoError,
     f: impl FnOnce() -> Result<Vec<u8>, FfiError>,
 ) -> MontyGoBytes {
-    match catch_unwind(AssertUnwindSafe(f)) {
+    match catch_ffi(f) {
         Ok(Ok(bytes)) => MontyGoBytes::from_vec(bytes),
         Ok(Err(error)) => {
             set_error_out(error_out, error);
@@ -1143,14 +1158,16 @@ pub extern "C" fn monty_go_runner_free(runner: *mut MontyGoRunner) {
 #[unsafe(no_mangle)]
 pub extern "C" fn monty_go_repl_free(repl: *mut MontyGoRepl) {
     if !repl.is_null() {
-        // SAFETY: created by `Box::into_raw`.
-        let mut repl = unsafe { Box::from_raw(repl) };
-        if let Some(session) = repl.inner.take() {
-            // An idle session can safely return its worker to the pool. Errors
-            // cannot cross a destructor boundary; `finish` already discards a
-            // worker on reset failure, keeping the pool healthy.
-            let _ = wait_for(session.checkout.finish());
-        }
+        let _ = catch_ffi(|| {
+            // SAFETY: created by `Box::into_raw`.
+            let mut repl = unsafe { Box::from_raw(repl) };
+            if let Some(session) = repl.inner.take() {
+                // An idle session can safely return its worker to the pool. Errors
+                // cannot cross a destructor boundary; `finish` already discards a
+                // worker on reset failure, keeping the pool healthy.
+                let _ = wait_for(session.checkout.finish());
+            }
+        });
     }
 }
 
@@ -1172,8 +1189,11 @@ pub extern "C" fn monty_go_repl_worker_pid(repl: *const MontyGoRepl) -> u32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn monty_go_progress_free(progress: *mut MontyGoProgress) {
     if !progress.is_null() {
-        // SAFETY: created by `Box::into_raw`.
-        unsafe { drop(Box::from_raw(progress)) };
+        // Dropping a suspended checkout can also enter the pool.
+        let _ = catch_ffi(|| {
+            // SAFETY: created by `Box::into_raw`.
+            unsafe { drop(Box::from_raw(progress)) };
+        });
     }
 }
 
@@ -1877,6 +1897,13 @@ pub extern "C" fn monty_go_progress_resume_futures(
         // SAFETY: caller owns the out pointer.
         unsafe { *out = result };
     }
+}
+
+#[test]
+fn no_stdout_has_no_ffi_buffer_to_free() {
+    let buffer = encode_prints(&[]);
+    assert!(buffer.ptr.is_null());
+    assert_eq!(buffer.len, 0);
 }
 
 #[cfg(all(test, unix))]

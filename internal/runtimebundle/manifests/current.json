@@ -6,7 +6,7 @@
   "monty_version": "v1.8.0-beta.2",
   "monty_commit": "a47011c1987a52f023ee0e4d2abbc982fde29fbc",
   "rust_toolchain": "1.98.0",
-  "native_source_sha256": "da2382fdcc8afebb8a5f69ff2db35ffb629759adae433eb816c9e6167f3e38d8",
+  "native_source_sha256": "90c28e605e97f1bbcdfb8dd77453dc201fb7e1e68065f41cce6117195b193766",
   "targets": [
     {
       "id": "darwin-arm64",

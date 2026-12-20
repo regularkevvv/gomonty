@@ -14,10 +14,10 @@ It includes unreleased changes. See the [migration guide](../docs/monty-upgrade.
 before opening previously saved state.
 
 It uses `purego` to load an explicitly prepared native shared library and starts
-the verified, version-matched Monty protocol worker. Python execution occurs in worker
-subprocesses; a crashed worker is discarded and recoverable snapshots are
-restored in a replacement process. Subprocess isolation is not an OS security
-sandbox.
+the verified, version-matched Monty protocol worker. Python runs in worker
+subprocesses. The pool discards a crashed worker and can restore a saved
+checkpoint in a replacement process. The host remains responsible for OS
+confinement and the capabilities exposed through callbacks.
 
 The code is wired for these targets:
 
@@ -101,6 +101,8 @@ run()
 	if err != nil {
 		log.Fatal(err)
 	}
+
+	defer runner.Close()
 
 	value, err := runner.Run(context.Background(), monty.RunOptions{
 		Functions: map[string]monty.ExternalFunction{
@@ -257,29 +259,53 @@ byte offsets in `Position.Filename`. Answer unserved OS requests with
 `ResumeNotHandled`. For `SystemSleep`, wait the capped duration, then return
 `None` or resolve an asynchronous sleep as a future.
 
-```go
-progress, err := runner.Start(ctx, monty.StartOptions{})
-if err != nil {
-	log.Fatal(err)
-}
+This example answers a single host call by hand.
 
-for {
-	switch current := progress.(type) {
-	case *monty.Snapshot:
-		progress, err = current.ResumeReturn(ctx, monty.String("ok"))
-	case *monty.NameLookupSnapshot:
-		progress, err = current.ResumeUndefined(ctx)
-	case *monty.FutureSnapshot:
-		progress, err = current.ResumeResults(ctx, map[uint32]monty.Result{})
-	case *monty.Complete:
-		fmt.Println(current.Output)
-		return
-	}
+```go
+package main
+
+import (
+	"context"
+	"fmt"
+	"log"
+
+	monty "github.com/regularkevvv/gomonty"
+)
+
+func main() {
+	ctx := context.Background()
+	runner, err := monty.New("answer() + 2", monty.CompileOptions{})
 	if err != nil {
 		log.Fatal(err)
 	}
+	defer runner.Close()
+
+	progress, err := runner.Start(ctx, monty.StartOptions{})
+	if err != nil {
+		log.Fatal(err)
+	}
+	call, ok := progress.(*monty.Snapshot)
+	if !ok || call.IsOSFunction || call.FunctionName != "answer" {
+		log.Fatalf("unexpected suspension %T", progress)
+	}
+	defer call.Close()
+
+	progress, err = call.ResumeReturn(ctx, monty.Int(40))
+	if err != nil {
+		log.Fatal(err)
+	}
+	done, ok := progress.(*monty.Complete)
+	if !ok {
+		log.Fatalf("unexpected suspension %T", progress)
+	}
+	fmt.Println(done.Output.Raw()) // 42
 }
 ```
+
+For async work, call `ResumePending` on the call snapshot. When a
+`FutureSnapshot` arrives, use `PendingCallIDs()` and pass at least one
+completed result keyed by its ID to `ResumeResults`. Subsequent snapshots
+can request the outstanding IDs.
 
 Snapshots and runners are serializable with:
 
@@ -309,11 +335,17 @@ that same text for compatibility. `FeedOptions.SkipTypeCheck` and
 pointer to zero disables enhanced messages, and a positive value sets the
 per-operand UTF-8 truncation cap.
 
-`ResourceLimits.MaxDuration` limits an entire feed across resumptions.
-`MaxTurnDuration` limits execution between callbacks. `MaxTotalSleep` limits
-cumulative system sleeps and `MaxSuspensions` bounds host round trips.
-Use `MaxMemory` to set a memory budget. `MaxAllocations` is deprecated and
-ignored. A memory or timeout failure restores the preceding idle REPL state
+`ResourceLimits.MaxDuration` limits total VM execution in one feed across
+resumptions. The clock pauses while waiting on the host. `MaxTurnDuration`
+limits execution between callbacks. `MaxTotalSleep` limits cumulative
+system sleeps and `MaxSuspensions` bounds host round trips. Use `MaxMemory`
+to set a memory budget in bytes. `MaxAllocations` is deprecated and ignored.
+
+Execution time, memory and cumulative sleep have no configured limit by
+default. Use finite limits for untrusted programs and a context deadline
+for host waits. A Go context alone cannot interrupt a synchronous VM call.
+
+A memory or timeout failure restores the preceding idle REPL state
 when possible. An ordinary exception retains mutations made before it.
 
 ## Errors

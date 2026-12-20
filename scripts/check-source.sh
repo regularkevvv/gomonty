@@ -8,7 +8,7 @@ fi
 
 git diff --check
 actionlint
-shellcheck scripts/{build-go-ffi,musl-linker,check-source,ci-tools,import-runtime,verify-module}.sh
+shellcheck scripts/*.sh
 python3 scripts/refresh-runtime.py --check
 
 unformatted="$(git ls-files -z '*.go' | xargs -0 gofmt -l)"

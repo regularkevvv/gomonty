@@ -166,6 +166,16 @@ func assertPreparedWorker(t *testing.T) {
 	}
 	// All seven positional arguments were added after the 1.8.0-beta.2 tag.
 	checkSnapshotTimedelta(t, repl)
+	// Recovery exercises a deeper native stack than a successful feed.
+	_, err = repl.FeedRun(t.Context(), "saved = 42\n1 / 0", FeedOptions{})
+	var runtimeErr *RuntimeError
+	if !errors.As(err, &runtimeErr) {
+		t.Fatalf("expected a Python exception, got %v", err)
+	}
+	recovered, err := repl.FeedRun(t.Context(), "saved", FeedOptions{})
+	if err != nil || recovered.Raw() != int64(42) {
+		t.Fatalf("state after exception = %v, %v", recovered, err)
+	}
 }
 
 func checkSnapshotTimedelta(t *testing.T, repl *Repl) {

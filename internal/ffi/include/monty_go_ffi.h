@@ -148,7 +148,7 @@ typedef struct MontyGoOpResult {
   struct MontyGoError *error;
   struct MontyGoRepl *repl;
   /**
-   * MessagePack encoded `Vec<WirePrint>`.
+   * MessagePack encoded `Vec<WirePrint>`, or a null buffer for no output.
    */
   struct MontyGoBytes prints;
 } MontyGoOpResult;

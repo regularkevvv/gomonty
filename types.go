@@ -346,6 +346,7 @@ type ResourceLimits struct {
 	// Deprecated: use MaxMemory and MaxDuration.
 	MaxAllocations int
 	// MaxDuration bounds execution of one feed across all its turns.
+	// It excludes time suspended in host callbacks and system sleeps.
 	MaxDuration time.Duration
 	// MaxTurnDuration bounds execution between host callbacks.
 	MaxTurnDuration time.Duration

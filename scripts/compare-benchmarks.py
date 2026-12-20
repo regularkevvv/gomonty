@@ -12,6 +12,7 @@ import shutil
 import statistics
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 
@@ -241,11 +242,13 @@ def main() -> None:
     case_filter = "^(" + "|".join(CASE_ORDER) + ")__monty$"
     rust_command = ["cargo", "bench", "--locked", "-p", "monty-bench", "--bench", "main",
                     "--", case_filter, "--noplot"]
-    rust_output = run_command(
-        rust_command,
-        cwd=upstream,
-        env=rust_env,
-    )
+    # Upstream initializes embedded CPython even for Monty-only filters.
+    # These cases use no Python packages. Give the harness a site-packages
+    # directory for the selected interpreter without changing either checkout.
+    with tempfile.TemporaryDirectory(prefix="gomonty-bench-") as venv:
+        run_command([args.pyo3_python, "-m", "venv", "--without-pip", venv], cwd=upstream)
+        rust_env["VIRTUAL_ENV"] = venv
+        rust_output = run_command(rust_command, cwd=upstream, env=rust_env)
     rust_results = parse_rust_benchmarks(rust_output)
 
     goos, goarch = go_host(repo_root)

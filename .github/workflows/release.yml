@@ -80,7 +80,7 @@ jobs:
           run_sha="$(jq -r .head_sha <<<"$run_json")"
           test -n "$run_sha"
           git merge-base --is-ancestor "$run_sha" HEAD
-          git diff --exit-code "$run_sha" HEAD -- . ':(exclude)internal/runtimebundle/manifests/current.json' ':(exclude)internal/ffi/include/monty_go_ffi.h'
+          git diff --exit-code "$run_sha" HEAD -- . ':(exclude)internal/runtimebundle/manifests/current.json'
           printf '%s\n' "$run_sha" > expected-source-sha.txt
 
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
@@ -121,6 +121,11 @@ jobs:
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
           tag="$(sed -n 's/.*"release_tag": "\([^"]*\)".*/\1/p' .release-package/current.json)"
           test -n "$tag"
+          existing_tag="$(git ls-remote --refs --tags origin "refs/tags/$tag")"
+          if [ -n "$existing_tag" ]; then
+            echo "Tag $tag already exists. Use a new runtime revision." >&2
+            exit 1
+          fi
           target_sha="$(cat release-target-sha.txt)"
           source_sha="$(cat expected-source-sha.txt)"
           releases_json="$(gh api -H "X-GitHub-Api-Version: 2026-03-10" "repos/${GITHUB_REPOSITORY}/releases?per_page=100")"
@@ -129,12 +134,20 @@ jobs:
             echo "Release $tag already exists; release artifacts are never replaced." >&2
             exit 1
           fi
+          monty_sha="$(jq -er .monty_commit .release-package/current.json)"
+          repo_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          {
+            printf 'Built from [Monty %s](https://github.com/pydantic/monty/commit/%s).\n\n' "$monty_sha" "$monty_sha"
+            printf 'The [protected build](%s/actions/runs/%s) produced six archives from [%s](%s/commit/%s).\n' "$repo_url" "$PREP_RUN_ID" "$source_sha" "$repo_url" "$source_sha"
+            printf 'The [approved manifest](%s/blob/%s/internal/runtimebundle/manifests/current.json) records the SHA-256 of every archive, shared library and worker.\n\n' "$repo_url" "$target_sha"
+            printf 'Use the [matching Go module and preparation CLI](%s/blob/%s/README.md#prepare-the-native-runtime).\n' "$repo_url" "$target_sha"
+          } > runtime-notes.md
           gh release create "$tag" \
             --draft \
             --latest=false \
             --target "$target_sha" \
             --title "$tag" \
-            --notes "Verified native runtime built from $source_sha and promoted byte-for-byte at $target_sha from runtime-release-prep run $PREP_RUN_ID." \
+            --notes-file runtime-notes.md \
             .release-package/assets/*.zip \
             .release-package/current.json
           # Draft releases are absent from the release-by-tag endpoint. Resolve
@@ -206,7 +219,8 @@ jobs:
           for ((attempt = 1; attempt <= 30; attempt++)); do
             if published_json="$(gh api -H "X-GitHub-Api-Version: 2026-03-10" "repos/${GITHUB_REPOSITORY}/releases/tags/${tag}" 2>/dev/null)"; then
               if [ "$(jq -r .id <<<"$published_json")" = "$release_id" ] &&
-                [ "$(jq -r .immutable <<<"$published_json")" = "true" ]; then
+                [ "$(jq -r .immutable <<<"$published_json")" = "true" ] &&
+                [ "$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha 2>/dev/null)" = "$target_sha" ]; then
                 published=true
                 break
               fi
@@ -216,7 +230,7 @@ jobs:
             fi
           done
           if [ "$published" != "true" ]; then
-            echo "Published release $tag did not become visible as immutable." >&2
+            echo "Release $tag did not become visible as immutable at $target_sha." >&2
             exit 1
           fi
           printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"

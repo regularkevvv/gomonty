@@ -84,7 +84,7 @@ run is green on `main`.
 | Targets | Verification |
 | --- | --- |
 | Linux amd64 and arm64, GNU | Ubuntu 22.04, glibc 2.35. Release assembly inspects imported symbol versions in the library and worker. |
-| Linux amd64 and arm64, musl | Pinned Rust and Go Alpine images. Build and run both components in musl environments. The linker and `readelf` check exclude hidden shared libgcc dependencies. |
+| Linux amd64 and arm64, musl | Pinned Rust and Go Alpine images. Check the library and worker on a 128 KiB host thread and repeat Go REPL recovery. The linker and `readelf` check exclude hidden shared libgcc dependencies. |
 | Darwin arm64 | macOS 15, including repeated worker exit and replacement. |
 | Windows amd64 | MSVC on Windows 2025. Download tests use a separate process for handles that remain open until exit. |
 
@@ -137,9 +137,11 @@ gh run watch --repo regularkevvv/gomonty PUBLISH_RUN_ID --exit-status
 Only `release.yml` publishes native files, through the protected
 `native-runtime-release` environment. It checks the repository, branch,
 workflow path, event, source ancestry, successful `main` verification,
-manifest equality, hashes and build provenance. It promotes the retained
-bytes without rebuilding, checks the GitHub draft digests before publication,
-then checks immutability and clean public downloads on all six targets.
+manifest equality, hashes and build provenance. It refuses existing tags
+and any changes outside the manifest since preparation. It promotes the
+retained bytes without rebuilding, checks the GitHub draft digests before
+publication, then checks the tag's commit, immutability and clean public
+downloads on all six targets.
 Success requires the public checks too.
 
 If a run fails, check whether a draft or immutable release already exists
@@ -154,16 +156,24 @@ After all public checks pass, select the exact verified Go commit and an
 unused semantic version. For a new runtime, use the commit tagged by that
 runtime. Run the clean consumer against the commit before tagging and the
 public version afterward. The check uses isolated caches, the Go module
-proxy and checksum database, rejects bundled native binaries, installs
-the matching CLI and verifies a complex-number round trip in a separate
-worker process. Allow the proxy to observe the new tag.
+proxy and checksum database. It checks the Git origin, rejects bundled
+native binaries and recomputes the native source digest from the downloaded
+module. It installs the matching CLI and verifies a complex-number round
+trip in a separate worker process. Allow the proxy to observe the new tag.
 
 ```sh
 make verify-module VERSION=FULL_COMMIT_SHA
+gh workflow run module.yml --repo regularkevvv/gomonty --ref main -f version=FULL_COMMIT_SHA
+gh run watch --repo regularkevvv/gomonty MODULE_RUN_ID --exit-status
 gh release create vX.Y.Z --repo regularkevvv/gomonty --target FULL_COMMIT_SHA \
   --title vX.Y.Z --notes-file RELEASE_NOTES
 make verify-module VERSION=vX.Y.Z
 ```
+
+The `verify-go-module` workflow tests a clean Go consumer on the minimum
+and current CI toolchains. On publication of a Go release it also checks
+that the proxy's Git origin matches the exact release commit. Confirm both
+jobs pass on the published tag.
 
 Publishing is permanent. Record the commit, upstream version and SHA, runtime
 tag, recovery or snapshot incompatibilities, verification runs and module

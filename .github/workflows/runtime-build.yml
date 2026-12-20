@@ -143,6 +143,7 @@ jobs:
               apk add --no-cache bash=5.3.9-r1 build-base=0.5-r4 cmake=4.2.3-r0 perl=5.42.3-r0
               export MONTY_GO_FFI_MUSL_NATIVE=1
               MONTY_GO_FFI_SKIP_HEADER=1 bash scripts/build-go-ffi.sh "${{ matrix.rust_target }}"
+              sh scripts/test-musl-stack.sh "internal/ffi/lib/${{ matrix.directory }}"
             '
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

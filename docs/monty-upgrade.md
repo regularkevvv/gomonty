@@ -60,6 +60,23 @@ adds the flag when the handler is first registered. The Rust test checks the
 actual Unix signal disposition. Native CI repeatedly discards workers under
 a running Go host. Review this patch whenever the reaper or registry changes.
 
+## REPL recovery on Alpine
+
+Both Linux musl jobs crashed in the Go host during REPL recovery. The same
+ARM64 library and worker passed a controlled C test with a 192 KiB thread
+stack and crashed at [musl's default 128 KiB](https://wiki.musl-libc.org/functional-differences-from-glibc.html#Thread_stack_size).
+The failing address matched the stack pointer. A larger stack in the worker
+cannot help the host while it polls the pool's recovery futures.
+
+The bridge checks the caller's remaining stack before entering those Rust
+operations. Below 256 KiB, [stacker](https://docs.rs/stacker/0.1.25/stacker/fn.maybe_grow.html)
+provides 8 MiB on the same thread. This keeps Go buffers borrowed only for
+the duration of the original synchronous call. Both musl builds run the
+[128 KiB test](../scripts/test-musl-stack.c) against their own library and
+worker, and Go CI repeats exception and timeout recovery on both architectures.
+Every archive smoke test also checks that the REPL preserves mutations made
+before an ordinary exception.
+
 ## Migration from v0.0.15
 
 1. Complete or abandon outstanding suspensions under the old runtime. Save the
@@ -78,7 +95,12 @@ a running Go host. Review this patch whenever the reaper or registry changes.
    stable meaning under protocol 9. Legacy dataclass inputs return as instances.
    Go still owns their field declarations, frozen flag and methods. Monty
    compares host objects by identity.
-4. For a rollback, install the previous Go module and matching CLI, prepare
+4. Set `TypeCheckFormat` and `TypeCheckColor` before running the checker.
+   `TypingError.Display` keeps its old signature but now returns the
+   diagnostics already rendered by Monty. Set a separate `MaxTotalSleep`
+   budget if programs can sleep. Host suspension time is excluded from
+   `MaxDuration`.
+5. For a rollback, install the previous Go module and matching CLI, prepare
    that version and recreate sessions from matching state or source. A downgrade
    cannot convert new dumps.
 

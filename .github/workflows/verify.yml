@@ -218,7 +218,9 @@ jobs:
               grep -Fq "\"target\": \"${{ matrix.name }}\"" /tmp/prepared.json
               grep -Fq "\"rust_toolchain\": \"1.98.0\"" /tmp/prepared.json
               /work/.musl-smoke/gomonty prepare build --source /work --json
+              sh scripts/test-musl-stack.sh "$CARGO_TARGET_DIR/${{ matrix.rust_target }}/release"
               /work/.musl-smoke/gomonty.test -test.count=1
+              /work/.musl-smoke/gomonty.test -test.count=20 -test.run "^TestRepl(RuntimeErrorPreservesCompletedMutations|LimitRestoresLastIdleCheckpoint)$"
               /work/.musl-smoke/vfs.test -test.count=1
               /work/.musl-smoke/example
             '

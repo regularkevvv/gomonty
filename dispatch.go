@@ -24,10 +24,11 @@ type waitOutcome struct {
 }
 
 func dispatchLoop(ctx context.Context, progress Progress, cfg dispatchConfig) (Value, error) {
-	waitCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	// Most calls never suspend on a future. Only create a waiter context
+	// and channel when Monty actually asks for the first pending result.
+	var waitCtx context.Context
+	var outcomes chan waitOutcome
 	waiters := make(map[uint32]Waiter)
-	outcomes := make(chan waitOutcome)
 	for {
 		if err := ctx.Err(); err != nil {
 			return Value{}, restoreProgressOwner(progress, err)
@@ -74,7 +75,13 @@ func dispatchLoop(ctx context.Context, progress Progress, cfg dispatchConfig) (V
 				return Value{}, err
 			}
 		case *FutureSnapshot:
-			results, err := waitForFutureResults(waitCtx, current.PendingCallIDs(), waiters, outcomes)
+			if outcomes == nil {
+				var cancel context.CancelFunc
+				waitCtx, cancel = context.WithCancel(ctx)
+				defer cancel()
+				outcomes = make(chan waitOutcome)
+			}
+			results, err := waitForFutureResults(waitCtx, current.pendingCallIDs, waiters, outcomes)
 			if err != nil {
 				return Value{}, restoreProgressOwner(current, err)
 			}
