@@ -1,196 +1,171 @@
-# Release Process
+# Maintaining and releasing GoMonty
 
-GoMonty distributes reviewable Go and Rust source through Git and Go module
-tags. Native runtime pairs are distributed only as immutable GitHub release
-assets. They are never committed to Git or embedded in a Go module ZIP.
+Use `regularkevvv/gomonty` as the base repository for every branch, workflow,
+PR and release. The GitHub CLI may otherwise select the fork parent. Keep
+`origin` pointed at this fork. Use `pydantic/monty` for interpreter updates.
+Read the [migration report](docs/monty-upgrade.md) for the current snapshot.
 
-Build and publication are separate: publication promotes the exact bytes that a
-named CI run already built, hashed, verified, and attested. It never rebuilds.
+## 1. Review and pin upstream
 
-## Upstream Monty Pin
+Development tools include Go 1.25+, Rust and Cargo from `rust-toolchain.toml`,
+Python 3.11+ for the maintenance script, Bash, Git, Make, GitHub CLI, jq,
+ShellCheck, actionlint, cargo-deny and cbindgen 0.29.4. Use the Go version in
+`verify.yml` to reproduce dependency scans. Building native code needs a C/C++
+compiler and SDK, and may require CMake and Perl. Regular users of published
+assets only need the Go module and its matching preparation command.
 
-`crates/monty-go-ffi` and `crates/gomonty-worker` build against the pinned Monty
-git dependencies in `Cargo.toml`:
+```sh
+git fetch origin main
+git switch --no-track -c update-monty origin/main
+make monty-status
+```
 
-- `monty`
-- `monty-pool`
-- `monty-proto`
-- `monty-types`
-- `monty-type-checking`
+Review the linked comparison. Pick an exact commit, including for a release
+tag. Check the upstream Rust version, [Monty protocol](https://github.com/pydantic/monty/tree/main/crates/monty-proto),
+worker allocator, pool events, graph nodes, OS calls, resource limits and
+dump format. Compare behavior in the Python, Rust and Go tests. Never follow
+a floating branch at build time.
 
-All five dependencies must use the same exact release commit because the FFI
-library and worker negotiate Monty's versioned subprocess protocol. The Rust
-toolchain is pinned in both `rust-toolchain.toml` and the release manifest;
-build preparation rejects a compiler, Cargo version, or target standard library
-that does not match. Hosted GNU, Darwin, and Windows builders pin and verify
-Python 3.12.10, the newest exact 3.12 patch published by `actions/python-versions`
-for every supported native platform. Musl CI independently pins Alpine Python
-3.12.13-r0 and uses separate Go 1.25.0 and Rust 1.95.0 Alpine images by immutable
-multi-platform digest. Every explicitly installed Alpine build package is pinned;
-missing pinned packages fail the build instead of silently selecting newer tools. The Go
-consumer is compiled inside Alpine because the pure-Go FFI loader still links
-to the host libc: an Ubuntu cross-build is a glibc executable even when
-`CGO_ENABLED=0`, and therefore is not a valid musl proof.
+```sh
+make refresh-monty MONTY_REV=FULL_COMMIT_SHA
+```
 
-GNU release pairs are built and executed on Ubuntu 22.04 for both amd64 and
-arm64. The declared compatibility floor is glibc 2.35. Release builds inspect
-the imported GLIBC symbol versions in both files and fail if either requires a
-newer version; the smoke and public-download jobs then execute those exact
-files on glibc 2.35 runners. Lower glibc floors require a separately reviewed
-builder contract rather than merely renaming an Ubuntu 24.04 artifact.
+The command updates the six direct pins together, resolves Cargo metadata,
+checks the transitive Monty sources and stages a build-only manifest. Review
+the lockfile diff. A new upstream constraint may require a targeted
+`cargo update -p NAME --precise VERSION`. Fix the constraint, then stage again.
+Review compiler and image pins across `rust-toolchain.toml`, `Cargo.toml`,
+`verify.yml`, `runtime-build.yml` and `release.yml` when those versions change.
 
-When changing Monty or either native crate:
+The native worker asserts the protocol at compile time. Treat a changed
+protocol as a prompt to review every request and response. Update the Rust
+wire, matching Go types, header and round trips together. The Unix SIGCHLD
+[compatibility patch](crates/monty-go-ffi/third_party/signal-hook-registry/PATCH.md)
+has a direct signal-disposition test and a CI comparison to crates.io.
 
-1. Update all five Cargo revisions together and refresh `Cargo.lock`.
-2. Choose a new `runtime_version` and `release_tag` in
-   `internal/runtimebundle/manifests/current.json`. Never reuse a published tag.
-3. Update the Monty version, commit, and target asset names in that manifest.
-4. Generate candidate hashes, then prove the complete feature branch before
-   submitting it.
+After the last edit to native code, the build scripts or the lockfile, refresh
+the source digest. If the same Monty commit already shipped, choose the next
+unused positive build number, for example `REVISION=2`.
 
-Local Cargo patches are acceptable during development but must be removed before
-calculating `native_source_sha256` or building release assets.
+```sh
+cbindgen --config crates/monty-go-ffi/cbindgen.toml --crate monty-go-ffi \
+  --output internal/ffi/include/monty_go_ffi.h crates/monty-go-ffi
+make stage-runtime REVISION=1
+make check
+```
 
-## 1. Prove a Feature Branch Without Publishing
+Use `make check-source` and `make check-native` to rerun the two parts.
+The staged manifest has no artifact hashes and refuses downloads. Its
+content digest covers both native crates, the signal patch, toolchain,
+workspace manifest, lockfile and build scripts. An update to Go code alone
+ordinarily needs no new runtime. Do not stage a new runtime for a Go-only fix.
 
-Push the feature branch, then run:
+## 2. Prove the feature branch and merge
 
-```bash
+Commit the reviewed source and push the branch. The following command starts
+a verification run including release assembly and smoke tests. It never
+publishes a release.
+
+```sh
+git push -u origin HEAD
 make runtime-release-check
+gh run watch --repo regularkevvv/gomonty RUN_ID --exit-status
+gh pr create --repo regularkevvv/gomonty --base main --head "$(git branch --show-current)"
+gh pr checks --repo regularkevvv/gomonty PR_NUMBER --watch
 ```
 
-This dispatches the registered `verify` workflow on the feature branch. Manual
-verification calls the branch's read-only `runtime-release-build` reusable
-workflow, so new release automation can be tested before its dispatch wrapper
-exists on the default branch. It builds the shared library and worker on
-compatible builders for:
+All seven required checks must pass before merge. `source-only` checks the
+pins, module metadata, workflows, formatting, Go vet, race tests, Rust tests,
+Clippy, RustSec and Go vulnerability reports. The other checks exercise
+six native pairs. Branch protection is strict, including for administrators.
+Merge the tested head through the PR. Confirm the subsequent `verify` push
+run is green on `main`.
 
-- `darwin/arm64`
-- `linux/amd64` GNU/glibc
-- `linux/arm64` GNU/glibc
-- `linux/amd64` musl
-- `linux/arm64` musl
-- `windows/amd64`
+| Targets | Verification |
+| --- | --- |
+| Linux amd64 and arm64, GNU | Ubuntu 22.04, glibc 2.35. Release assembly inspects imported symbol versions in the library and worker. |
+| Linux amd64 and arm64, musl | Pinned Rust and Go Alpine images. Build and run both components in musl environments. The linker and `readelf` check exclude hidden shared libgcc dependencies. |
+| Darwin arm64 | macOS 15, including repeated worker exit and replacement. |
+| Windows amd64 | MSVC on Windows 2025. Download tests use a separate process for handles that remain open until exit. |
 
-It then:
+On GNU, Darwin and Windows the native suite runs with cgo disabled and again
+with the race detector. The musl path builds Go inside Alpine. Native tests
+also execute the example module. All runtime binaries stay out of Git and
+the module ZIP.
 
-- assembles deterministic ZIPs from those exact build outputs
-- calculates each archive's size and SHA-256
-- calculates the size and SHA-256 of both files inside every archive
-- calculates a deterministic digest of every reviewed native build input
-- verifies the archives through the production extractor and verifier
-- loads and executes every generated archive on its destination OS, architecture,
-  and libc, including both musl targets
-- proves no native executable is tracked in Git
-- runs source-only Go race tests, vet, and `git diff --check`
-- creates provenance attestations for the exact ZIPs and manifest
-- retains one `runtime-release-package` Actions artifact containing those exact
-  bytes, the build run ID, and source commit
+## 3. Prepare and approve the exact archives
 
-Proof mode cannot push, open a PR, tag, or publish. Download the generated
-manifest from the retained artifact when the feature branch needs platform
-hashes that cannot be generated on one local host, and review its diff before
-committing it to the feature branch.
-
-## 2. Rebuild on Protected Main
-
-After the feature PR merges, dispatch the publication candidate from protected
-`main`:
-
-```bash
-make runtime-release-pr
+```sh
+make runtime-release-prep
+gh run watch --repo regularkevvv/gomonty RUN_ID --exit-status
+git fetch origin main
+git switch --no-track -c runtime-release-prep/RUN_ID origin/main
+make import-runtime PREP_RUN_ID=RUN_ID
+git diff -- internal/runtimebundle/manifests/current.json
 ```
 
-Only `main` is allowed to use `open_pr=true`. The workflow repeats every build
-and verification step. If generated source metadata or hashes differ from
-merged `main`, it commits only these reviewable files to a release-preparation
-PR:
+Preparation builds all targets on protected `main`, generates the manifest,
+verifies the exact archives and extracted bytes, tests the download path on
+all platforms and attests the assets. Artifacts are retained for 90 days.
+`make import-runtime` requires a clean checkout at the run's source commit,
+compares the lockfile and generated header, verifies the artifact hashes and
+GitHub attestations and copies only `current.json`. The maintainer opens the
+PR so the repository can keep Actions PR creation disabled.
 
-- `Cargo.lock`
-- `internal/ffi/include/monty_go_ffi.h`
-- `internal/runtimebundle/manifests/current.json`
+Review the runtime identity, full Monty SHA, source digest and all six
+archive records. The `build_only` flag should disappear. Do not reuse
+hashes from another run. Record the run URL and ID in the PR.
 
-Native executables remain in the retained Actions artifact. If the files are
-already identical, no PR is needed and the successful run itself is the
-publication candidate. In either case, record the workflow run ID. If a prep PR
-was opened, merge it without rewriting away the preparation run's source commit;
-the publish workflow requires that commit to remain an ancestor of `main`.
-
-## 3. Promote the Exact Bytes
-
-Enable release immutability in the repository's GitHub settings before the first
-runtime release. Publication uses only the job's short-lived `GITHUB_TOKEN`.
-After publishing the draft, the workflow requires the resulting release to
-report `immutable: true` before it proceeds to public-download verification or
-allows the Go module to be tagged. It does not store a long-lived personal token
-solely to query the repository administration setting before publication.
-
-Also create a `native-runtime-release` GitHub Actions environment, restrict its
-deployment branches to protected `main`, and disable administrator bypass. When
-the repository has a distinct release reviewer, require that reviewer and
-prevent self-review. A solo-maintainer repository must not claim a
-separation-of-duties control it does not have. The publication job references
-the environment and also rejects dispatches whose workflow ref is not `main`.
-
-After any release-preparation PR merges, publish from its recorded run:
-
-```bash
-make publish-runtime PREP_RUN_ID=1234567890
+```sh
+git add internal/runtimebundle/manifests/current.json
+git commit -m "build: approve verified native runtime archives"
+git push -u origin HEAD
+gh pr create --repo regularkevvv/gomonty --base main --head "$(git branch --show-current)"
 ```
 
-`publish-native-runtime`:
+Wait for all required checks, merge the PR, then wait for the resulting
+`main` push verification. If other source changed between preparation and
+promotion, repeat preparation on the updated branch.
 
-- requires the named run to be a successful `runtime-release-prep` run
-- requires its source commit to be an ancestor of current protected `main`
-- downloads `runtime-release-package` from that exact run, never a latest run
-- requires its manifest to be byte-identical to merged `main`
-- re-verifies every archive and internal file hash
-- creates another provenance attestation for the promoted bytes
-- creates a draft release and uploads the retained files without rebuilding
-- compares GitHub's reported `sha256:` digest for every uploaded asset with the
-  local digest and rejects missing or extra assets
-- publishes only after every digest agrees
-- verifies that the resulting release reports `immutable: true`
+## 4. Promote and verify the runtime
 
-If publication fails while the release is a draft, inspect and delete that draft
-before a deliberate retry. Never replace a published asset, move its tag, or
-reuse its runtime version; fix forward with a new version.
-
-## Consumer Verification
-
-After publication, verify from a clean module and cache boundary:
-
-```bash
-go install github.com/regularkevvv/gomonty/cmd/gomonty@vX.Y.Z
-gomonty prepare download
+```sh
+make publish-runtime PREP_RUN_ID=RUN_ID
+gh run watch --repo regularkevvv/gomonty PUBLISH_RUN_ID --exit-status
 ```
 
-Run a fresh consumer that evaluates `40 + 2` and confirm that its worker PID
-differs from the host PID. Download preparation must request the exact tagged
-asset URL in the committed manifest and fail before `Dlopen` or worker startup
-when any archive, file, receipt, target, or version check differs.
+Only `release.yml` publishes native files, through the protected
+`native-runtime-release` environment. It checks the repository, branch,
+workflow path, event, source ancestry, successful `main` verification,
+manifest equality, hashes and build provenance. It promotes the retained
+bytes without rebuilding, checks the GitHub draft digests before publication,
+then checks immutability and clean public downloads on all six targets.
+Success requires the public checks too.
 
-The publication workflow repeats that clean-cache public-download, hash, load,
-distinct-worker, and evaluation proof on all six supported targets after the
-immutable release becomes visible. A successful publish job without all six
-public verification jobs is not a completed runtime release.
+If a run fails, check whether a draft or immutable release already exists
+before retrying. Never move a tag or replace a published asset. A failed
+public check after publication can be rerun on the exact manifest with
+`gh workflow run verify.yml --repo regularkevvv/gomonty --ref main -f public_release=true`.
+An incorrect published binary needs a fresh runtime revision and build.
 
-`prepare build` is a separate trust choice. It verifies the reviewed source
-digest and manifest-pinned Rust/Cargo version and target before executing the
-build, then records and rechecks the local outputs. It still trusts the user's
-Python, linker, and SDK and does not require local bytes to reproduce hosted
-builder output byte-for-byte. Standard `CARGO_TARGET_DIR` is respected for an
-explicitly managed compilation cache.
+## 5. Publish the Go module
 
-## 4. Tag the Go Module
+After all public checks pass, select the exact verified Go commit and an
+unused semantic version. For a new runtime, use the commit tagged by that
+runtime. Run the clean consumer against the commit before tagging and the
+public version afterward. The check uses isolated caches, the Go module
+proxy and checksum database, rejects bundled native binaries, installs
+the matching CLI and verifies a complex-number round trip in a separate
+worker process. Allow the proxy to observe the new tag.
 
-Create the next Go module tag only after the immutable runtime release and all
-six public-download jobs are green. The module tag must point at the same
-protected-main commit used by the runtime publication workflow, and its
-committed manifest must name that immutable runtime release. Never tag a module
-whose default download path has not been proven from a clean cache.
+```sh
+make verify-module VERSION=FULL_COMMIT_SHA
+gh release create vX.Y.Z --repo regularkevvv/gomonty --target FULL_COMMIT_SHA \
+  --title vX.Y.Z --notes-file RELEASE_NOTES
+make verify-module VERSION=vX.Y.Z
+```
 
-Finally, fetch the tagged module from a fresh module cache, confirm its ZIP has
-no native executable, install `cmd/gomonty` at that exact tag, and repeat the
-download plus distinct-worker `40 + 2` consumer proof. Source and runtime tags
-are never moved or reused; failures are fixed forward with new versions.
+Publishing is permanent. Record the commit, upstream version and SHA, runtime
+tag, recovery or snapshot incompatibilities, verification runs and module
+checksums. A Go-only release can use a newer green Go commit with an unchanged
+previously published runtime manifest.

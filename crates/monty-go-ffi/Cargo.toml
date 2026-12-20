@@ -30,3 +30,7 @@ num-bigint = { workspace = true }
 
 [lints]
 workspace = true
+
+[target.'cfg(unix)'.dev-dependencies]
+libc = "0.2"
+tokio = { workspace = true, features = ["signal"] }

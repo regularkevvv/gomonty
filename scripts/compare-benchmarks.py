@@ -7,6 +7,7 @@ import datetime
 import os
 import platform
 import re
+import shlex
 import shutil
 import statistics
 import subprocess
@@ -16,14 +17,11 @@ from pathlib import Path
 
 CASE_ORDER = [
     "add_two",
-    "list_append",
     "loop_mod_13",
-    "kitchen_sink",
     "func_call_kwargs",
     "list_append_str",
     "list_append_int",
     "fib",
-    "list_comp",
     "dict_comp",
     "empty_tuples",
     "pair_tuples",
@@ -164,6 +162,8 @@ def parse_rust_benchmarks(output: str) -> dict[str, float]:
         r"([0-9]+(?:\.[0-9]+)?)\s+(ns|us|µs|ms|s)\]$"
     )
     results: dict[str, float] = {}
+    # Criterion wraps long benchmark labels onto a separate line.
+    output = re.sub(r"__monty\s+time:", "__monty time:", output)
     for raw_line in output.splitlines():
         line = raw_line.strip()
         match = pattern.match(line)
@@ -236,40 +236,37 @@ def main() -> None:
     rust_env = os.environ.copy()
     rust_env["PYO3_PYTHON"] = args.pyo3_python
     rust_env["CARGO_TERM_COLOR"] = "never"
+    # Monty moved the Criterion suite to monty-bench and added several
+    # hundred unrelated workloads. Select the matching cases explicitly.
+    case_filter = "^(" + "|".join(CASE_ORDER) + ")__monty$"
+    rust_command = ["cargo", "bench", "--locked", "-p", "monty-bench", "--bench", "main",
+                    "--", case_filter, "--noplot"]
     rust_output = run_command(
-        [
-            "cargo",
-            "bench",
-            "-p",
-            "monty",
-            "--bench",
-            "main",
-            "--",
-            "__monty",
-            "--noplot",
-        ],
+        rust_command,
         cwd=upstream,
         env=rust_env,
     )
     rust_results = parse_rust_benchmarks(rust_output)
 
     goos, goarch = go_host(repo_root)
-    print("Benchmark host:")
+    print("## Benchmark host")
     print(f"- Date: {datetime.date.today().isoformat()}")
     print(f"- Target: {goos}/{goarch}")
     print(f"- CPU: {cpu_name()}")
     print(f"- gomonty revision: `{git_revision(repo_root)}`")
     print(f"- upstream monty revision: `{git_revision(upstream)}`")
     print("")
-    print("Commands:")
+    print("## Commands")
     print(f"- `go test -run '^$' -bench BenchmarkMonty -benchmem -count={args.go_count}`")
-    print("- `cargo bench -p monty --bench main -- __monty --noplot`")
+    print(f"- `{shlex.join(rust_command)}`")
     print("")
-    print("Comparison:")
+    print("## Comparison")
     print(markdown_table(go_results, rust_results))
     print("")
     print(
-        "Notes: Go uses `testing.B` and upstream uses Criterion, so treat the ratios as directional."
+        "Go measures a subprocess round trip with `testing.B`. Criterion runs Monty in process. "
+        "Several Python benchmarks also check their own results with assertions. "
+        "Treat the ratios as directional."
     )
 
 

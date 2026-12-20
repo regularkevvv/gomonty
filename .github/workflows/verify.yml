@@ -56,6 +56,12 @@ jobs:
       - name: Check workflows, source, dependency pins, Rust tests and advisories
         run: make check-source
 
+      - name: Check Go dependencies and the standard library
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+          govulncheck ./...
+          cd examples && govulncheck ./...
+
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version: '1.25.x'
@@ -67,7 +73,7 @@ jobs:
         run: |
           go test -run '^$' ./...
           go test ./internal/... ./cmd/...
-          cd examples && go build ./...
+          cd examples && go build -o "$RUNNER_TEMP/example" ./cmd/example
 
   native:
     name: native ${{ matrix.name }}
@@ -126,6 +132,13 @@ jobs:
         run: |
           CGO_ENABLED=0 go test -count=1 ./...
           go test -race -count=1 ./...
+
+      - name: Stress Unix worker replacement with the Go signal stack
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          GOMONTY_CACHE_DIR: ${{ runner.temp }}/gomonty-cache
+        run: CGO_ENABLED=0 go test -run '^$' -bench '^BenchmarkMontyDecompose$/^unresolved_name_lookup$' -benchtime=500x -count=1 .
 
       - name: Run single-worker snapshot recovery stress
         if: matrix.name == 'linux-amd64'

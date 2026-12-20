@@ -332,3 +332,95 @@ func TestSuspensionBudget(t *testing.T) {
 		t.Fatalf("budget error = %v, calls = %d", err, calls)
 	}
 }
+
+func TestReplSnapshotCloseRestoresCheckpoint(t *testing.T) {
+	repl, err := NewRepl(ReplOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repl.Close()
+	if _, err := repl.FeedRun(t.Context(), "kept = 42", FeedOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	progress, err := repl.FeedStart(t.Context(), "kept = 1\nexternal()", FeedStartOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending, ok := progress.(*Snapshot)
+	if !ok {
+		t.Fatalf("expected suspended callback, got %T", progress)
+	}
+	if err := pending.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := pending.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pending.ResumeReturn(t.Context(), None()); !errors.Is(err, ErrClosed) {
+		t.Fatalf("resuming abandoned call: %v", err)
+	}
+	out, err := repl.FeedRun(t.Context(), "kept", FeedOptions{})
+	if err != nil || out.Raw() != int64(42) {
+		t.Fatalf("abandon returned %v, %v", out, err)
+	}
+}
+
+func TestSnapshotTimedelta(t *testing.T) {
+	repl, err := NewRepl(ReplOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repl.Close()
+	checkSnapshotTimedelta(t, repl)
+}
+
+func TestSharedClassNodeAndLegacyHostMethods(t *testing.T) {
+	classValue := ClassValue(Class{Name: "Point"})
+	class, _ := classValue.Class()
+	var receivers receiverRegistry
+	graph, err := receivers.encode(List(classValue, InstanceValue(Instance{Class: class}), InstanceValue(Instance{Class: class})))
+	if err != nil || len(graph.Nodes) != 4 || graph.Nodes[1].Class == nil || graph.Nodes[2].Class == nil ||
+		*graph.Nodes[1].Class != 0 || *graph.Nodes[2].Class != 0 {
+		t.Fatalf("shared class graph: %+v, %v", graph, err)
+	}
+
+	const typeID = uint64(0xfedcba9876543210)
+	point := DataclassValue(Dataclass{
+		Name: "Point", TypeID: typeID, FieldNames: []string{"x"}, Frozen: true,
+		Attrs: Dict{{Key: String("x"), Value: Int(40)}},
+		Methods: map[string]MethodHandler{
+			"shift": func(_ context.Context, call Call) (Result, error) {
+				self, ok := call.Args[0].Dataclass()
+				if !ok || self.TypeID != typeID || !self.Frozen || self.ID != call.ObjectID || !slices.Equal(self.FieldNames, []string{"x"}) {
+					t.Fatalf("legacy self: %+v", call)
+				}
+				return Return(Int(self.Attrs[0].Value.Raw().(int64) + call.Args[1].Raw().(int64))), nil
+			},
+		},
+	})
+	inputs := map[string]Value{"point": point}
+	result := runSnippet(t, "point, point.shift(2)", RunOptions{Inputs: inputs}).Raw().(Tuple)
+	obj, ok := result[0].Instance()
+	legacy, _ := point.Dataclass()
+	if !ok || obj.ID != legacy.ID || !obj.Class.HostDefined || !obj.Class.IsDataclass || obj.Class.Name != "Point" || result[1].Raw() != int64(42) {
+		t.Fatalf("legacy result: %+v", result)
+	}
+
+	runner, err := New("point.shift(2)", CompileOptions{Inputs: []string{"point"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runner.Close()
+	progress, err := runner.Start(t.Context(), StartOptions{Inputs: inputs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	call, ok := progress.(*Snapshot)
+	if !ok {
+		t.Fatalf("got %T, expected a method call", progress)
+	}
+	defer call.Close()
+	if !call.IsMethodCall || call.ObjectID != legacy.ID || len(call.Args) != 1 || call.Args[0].Raw() != int64(2) {
+		t.Fatalf("low-level call: %+v", call)
+	}
+}

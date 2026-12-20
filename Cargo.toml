@@ -1,6 +1,12 @@
 [workspace]
 resolver = "2"
 members = ["crates/gomonty-worker", "crates/monty-go-ffi"]
+exclude = ["crates/monty-go-ffi/third_party/signal-hook-registry"]
+
+# Tokio's Unix child reaper chains to Go's SIGCHLD handler. Go requires
+# SA_ONSTACK from the first registration. See third_party/.../PATCH.md.
+[patch.crates-io]
+signal-hook-registry = { path = "crates/monty-go-ffi/third_party/signal-hook-registry" }
 
 [workspace.package]
 edition = "2024"

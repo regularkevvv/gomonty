@@ -22,7 +22,8 @@ type Time struct {
 type Decimal string
 
 // Class describes a Python class. IDs are UUIDs scoped to the application.
-// The equality and hash rules describe how the sandbox compares its instances.
+// Equality and hash describe how the sandbox compares instances of its own
+// classes. Host object identity is determined by UUID.
 // The possible rules are "identity", "fields", "custom" and, for Hash only,
 // "unhashable". The zero value of either rule means identity.
 type Class struct {

@@ -70,6 +70,7 @@ type graphEncoder struct {
 	receivers receiverRegistry
 	nodes     []wireNode
 	seen      map[*byte]uint32
+	classes   map[string]uint32
 }
 
 func (receivers receiverRegistry) encode(value Value) (wireValue, error) {
@@ -82,6 +83,13 @@ func (receivers receiverRegistry) encode(value Value) (wireValue, error) {
 }
 
 func (g *graphEncoder) add(v Value) (uint32, error) {
+	// Instances carry a copy of Class, so shared Go Value tokens alone
+	// cannot preserve the class node shared by many instances.
+	if c, ok := v.Class(); ok && c.ID != "" {
+		if id, found := g.classes[c.ID]; found {
+			return id, nil
+		}
+	}
 	if v.identity != nil {
 		if id, ok := g.seen[v.identity]; ok {
 			if id == math.MaxUint32 {
@@ -100,6 +108,12 @@ func (g *graphEncoder) add(v Value) (uint32, error) {
 	}
 	id := uint32(len(g.nodes))
 	g.nodes = append(g.nodes, node)
+	if node.Kind == wireValueClass && node.ID != "" {
+		if g.classes == nil {
+			g.classes = make(map[string]uint32)
+		}
+		g.classes[node.ID] = id
+	}
 	if v.identity != nil {
 		g.seen[v.identity] = id
 	}
@@ -202,7 +216,7 @@ func (g *graphEncoder) encode(v Value) (wireNode, error) {
 		if g.receivers != nil && len(obj.Methods) > 0 {
 			g.receivers[obj.ID] = v
 		}
-		class, err := g.add(ClassValue(obj.Class))
+		class, err := g.add(Value{kind: valueKindClass, data: obj.Class})
 		if err != nil {
 			return wireNode{}, err
 		}

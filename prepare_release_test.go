@@ -164,5 +164,18 @@ func assertPreparedWorker(t *testing.T) {
 	if !ok || len(items) != 2 || items[0].Raw() != complex128(1+2i) || items[1].Raw() != complex128(1+2i) {
 		t.Fatalf("protocol-9 release round trip = %v", pair)
 	}
+	// All seven positional arguments were added after the 1.8.0-beta.2 tag.
+	checkSnapshotTimedelta(t, repl)
+}
 
+func checkSnapshotTimedelta(t *testing.T, repl *Repl) {
+	t.Helper()
+	delta, err := repl.FeedRun(t.Context(), "from datetime import timedelta\ntimedelta(1, 2, 3, 4, 5, 6, 7)", FeedOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := TimeDelta{Days: 50, Seconds: 21902, Microseconds: 4003}
+	if delta.Raw() != want {
+		t.Fatalf("seven-argument timedelta = %v, want %v", delta, want)
+	}
 }

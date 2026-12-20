@@ -1878,3 +1878,28 @@ pub extern "C" fn monty_go_progress_resume_futures(
         unsafe { *out = result };
     }
 }
+
+#[cfg(all(test, unix))]
+#[test]
+fn tokio_child_exit_handler_uses_the_go_signal_stack() {
+    // Exercise the same lazy registration as Tokio's Unix process reaper.
+    // Recent Linux kernels may instead use pidfds, so request it explicitly.
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _guard = rt.enter();
+    let _listener = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::child()).unwrap();
+    let mut action = mem::MaybeUninit::<libc::sigaction>::uninit();
+    // SAFETY: a null new action queries the current disposition. The output
+    // points to a writable sigaction and is initialized on success.
+    let rc = unsafe { libc::sigaction(libc::SIGCHLD, ptr::null(), action.as_mut_ptr()) };
+    assert_eq!(rc, 0, "{}", std::io::Error::last_os_error());
+    // SAFETY: sigaction succeeded and initialized the output above.
+    let flags = unsafe { action.assume_init() }.sa_flags;
+    assert_ne!(
+        flags & libc::SA_ONSTACK,
+        0,
+        "SIGCHLD would run on a Go goroutine stack"
+    );
+}

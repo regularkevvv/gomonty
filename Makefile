@@ -34,3 +34,14 @@ import-runtime:
 publish-runtime:
 	@test -n "$(PREP_RUN_ID)" || { echo "PREP_RUN_ID is required"; exit 1; }
 	gh workflow run release.yml --repo $(REPO) --ref main -f prep_run_id="$(PREP_RUN_ID)"
+
+.PHONY: monty-status verify-module
+monty-status:
+	@set -e; \
+	pin="$$(jq -er .monty_commit internal/runtimebundle/manifests/current.json)"; \
+	head="$$(gh api repos/pydantic/monty/commits/main --jq .sha)"; \
+	printf 'Pinned %s\nMain   %s\n' "$$pin" "$$head"; \
+	gh api "repos/pydantic/monty/compare/$$pin...$$head" --jq '{status, ahead_by, behind_by, html_url}'
+
+verify-module:
+	bash scripts/verify-module.sh "$(VERSION)"

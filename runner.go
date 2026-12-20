@@ -587,6 +587,19 @@ func (b *progressBase) resumeFutures(ctx context.Context, payload []byte, print 
 	return consumeOpResult(handle.ResumeFutures(payload), owner, print)
 }
 
+// Close abandons a suspended call, releases its checkout and restores the
+// owning REPL to its pre-feed state. Closing a consumed snapshot is harmless.
+func (b *progressBase) Close() error {
+	if b == nil || b.state == nil {
+		return nil
+	}
+	err := b.restoreOwner()
+	if errors.Is(err, ErrClosed) {
+		return nil
+	}
+	return err
+}
+
 func (b *progressBase) restoreOwner() error {
 	handle, owner, err := b.state.take()
 	if err != nil {
@@ -622,8 +635,9 @@ func (s *replState) borrow() (*ffi.Repl, func(), error) {
 		return nil, nil, ErrConcurrentUse
 	}
 	if s.handle == nil {
+		inFlight := s.inFlight
 		s.mu.Unlock()
-		if s.inFlight {
+		if inFlight {
 			return nil, nil, ErrConcurrentUse
 		}
 		return nil, nil, ErrClosed
@@ -664,6 +678,7 @@ func (s *replState) clear() {
 	s.mu.Lock()
 	old := s.handle
 	s.handle = nil
+	clear(s.receivers)
 	s.inFlight = false
 	s.mu.Unlock()
 	if old != nil {

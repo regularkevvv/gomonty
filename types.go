@@ -180,7 +180,9 @@ type Function struct {
 	Async     bool    `json:"async,omitempty"`
 }
 
-// Dataclass is the explicit host-side dataclass value shape.
+// Dataclass is the legacy host-side dataclass input. Protocol 9 exposes it
+// as a host instance. Frozen and FieldNames remain available to Go handlers,
+// while Monty uses the object's UUID for comparison. Read results with Instance.
 //
 // Methods are host-only metadata and are intentionally omitted from the wire
 // format so Rust never stores Go function pointers or opaque Go values.
