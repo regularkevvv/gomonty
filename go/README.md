@@ -9,7 +9,7 @@
 
 ## Status
 
-GoMonty v0.1.0 pins the [December 19 Monty main snapshot](https://github.com/pydantic/monty/commit/a47011c1987a52f023ee0e4d2abbc982fde29fbc).
+GoMonty v0.1.1 pins the [December 19 Monty main snapshot](https://github.com/pydantic/monty/commit/a47011c1987a52f023ee0e4d2abbc982fde29fbc).
 It includes unreleased changes. See the [migration guide](../docs/monty-upgrade.md)
 before opening previously saved state.
 
@@ -48,15 +48,15 @@ the pinned Rust toolchain and native build tools.
 ## Install
 
 ```bash
-go get github.com/regularkevvv/gomonty@v0.1.0
-go install github.com/regularkevvv/gomonty/cmd/gomonty@v0.1.0
+go get github.com/regularkevvv/gomonty@v0.1.1
+go install github.com/regularkevvv/gomonty/cmd/gomonty@v0.1.1
 gomonty prepare download
 ```
 
 Or in `go.mod`:
 
 ```go
-require github.com/regularkevvv/gomonty v0.1.0
+require github.com/regularkevvv/gomonty v0.1.1
 ```
 
 ## Quick Start
