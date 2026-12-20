@@ -411,6 +411,19 @@ func (s *Snapshot) ResumeException(ctx context.Context, exception Exception) (Pr
 	return s.progressBase.resumeCall(ctx, payload, nil)
 }
 
+// ResumeNotFound reports an unknown external function to Monty. The
+// interpreter raises NameError at the original call site.
+func (s *Snapshot) ResumeNotFound(ctx context.Context) (Progress, error) {
+	if s.IsOSFunction || s.IsMethodCall {
+		return nil, errors.New("only external function names can be unresolved")
+	}
+	payload, err := marshalWire(wireCallResult{Kind: wireCallResultNotFound})
+	if err != nil {
+		return nil, err
+	}
+	return s.progressBase.resumeCall(ctx, payload, nil)
+}
+
 // ResumeNotHandled lets the sandbox apply the OS operation's default behavior.
 func (s *Snapshot) ResumeNotHandled(ctx context.Context) (Progress, error) {
 	if !s.IsOSFunction {
@@ -822,12 +835,6 @@ func progressFromResult(handle *ffi.Progress, payload []byte, owner *replState) 
 			ScriptName: desc.ScriptName,
 			IsRepl:     desc.IsRepl,
 		}, nil
-	}
-	// The pool runs a one-shot program as its first feed. Expose the
-	// configured script name for that feed, while preserving names from
-	// imported sources, eval and actual REPL sessions.
-	if !desc.IsRepl && desc.Position.Filename == "<python-input-0>" {
-		desc.Position.Filename = desc.ScriptName
 	}
 	base := progressBase{
 		state:    &progressState{handle: handle, owner: owner},

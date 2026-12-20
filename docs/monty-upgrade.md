@@ -49,6 +49,28 @@ vendored type stubs. These are the interfaces that affect Go callers.
 | [Type checking](https://github.com/pydantic/monty/blob/a47011c1987a52f023ee0e4d2abbc982fde29fbc/crates/monty-types/src/type_checking.rs) | Choose the diagnostic format before checking. The worker returns rendered text. Runner and REPL tests exercise JSON diagnostics. |
 | [OS callbacks](https://github.com/pydantic/monty/blob/a47011c1987a52f023ee0e4d2abbc982fde29fbc/crates/monty-types/src/os.rs) | The Go VFS serves scans, positional writes, exclusive creation and clock reads. OS handlers can return a host module or decline a request. System sleep uses the delay validated by the pool. |
 
+## Interpreter conformance
+
+GoMonty runs a one-shot program as the first feed of a fresh worker session.
+The upstream [traceback fixtures](https://github.com/pydantic/monty/tree/a47011c1987a52f023ee0e4d2abbc982fde29fbc/crates/monty/test_cases)
+caught two differences. The worker's synthetic feed name appeared in
+tracebacks and unknown functions produced a Go-generated `LookupError`.
+The bridge now restores `ScriptName` in one-shot frames and tells Monty when
+a function is missing so it raises `NameError` at the original call site.
+Real REPL feeds and nested `eval` or `exec` frames retain their own names.
+
+`make check-monty` compares 194 full Go tracebacks to the pinned Rust
+`MontyRun::start` and `resume` APIs. On six missing functions, Monty's
+[non-interactive run](https://github.com/pydantic/monty/blob/a47011c1987a52f023ee0e4d2abbc982fde29fbc/crates/monty/src/run.rs#L750-L771)
+rewinds the instruction pointer to underline only the name. Its
+[callback path](https://github.com/pydantic/monty/blob/a47011c1987a52f023ee0e4d2abbc982fde29fbc/crates/monty/src/run_progress.rs#L999-L1001)
+underlines the whole call. The comparison uses the callback path for both
+implementations, with no changes to the rendered text.
+
+Ten other traceback cases depend on upstream-specific host functions or
+mounted files. The Go suite exercises its own host functions and virtual
+filesystem separately.
+
 ## Child exit signals
 
 On macOS a longer worker replacement benchmark exposed a fatal Go runtime

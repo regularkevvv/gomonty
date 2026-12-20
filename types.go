@@ -293,6 +293,7 @@ const (
 	resultKindException
 	resultKindPending
 	resultKindNotHandled
+	resultKindNotFound
 )
 
 // Result is the explicit host callback result union.

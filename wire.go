@@ -52,6 +52,7 @@ const (
 	wireCallResultException
 	wireCallResultPending
 	wireCallResultNotHandled
+	wireCallResultNotFound
 )
 
 const (
@@ -217,6 +218,8 @@ func newWireFeedOptions(opts FeedStartOptions, receivers receiverRegistry) (wire
 
 func newWireCallResult(result Result, receivers receiverRegistry) (wireCallResult, error) {
 	switch {
+	case result.kind == resultKindNotFound:
+		return wireCallResult{Kind: wireCallResultNotFound}, nil
 	case result.IsNotHandled():
 		return wireCallResult{Kind: wireCallResultNotHandled}, nil
 	case result.wirePending():

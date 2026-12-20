@@ -55,6 +55,11 @@ make check
 ```
 
 Use `make check-source` and `make check-native` to rerun the two parts.
+After building the native pair, `make check-monty` reruns the standalone
+traceback fixtures from Cargo's pinned Monty checkout through the Go API. This
+also runs in `make check` and Linux amd64 CI. Review the upstream fixture
+format and any new host requirements when updating the pin.
+
 The staged manifest has no artifact hashes and refuses downloads. Its
 content digest covers both native crates, the signal patch, toolchain,
 workspace manifest, lockfile and build scripts. An update to Go code alone

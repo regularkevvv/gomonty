@@ -140,6 +140,12 @@ jobs:
           GOMONTY_CACHE_DIR: ${{ runner.temp }}/gomonty-cache
         run: CGO_ENABLED=0 go test -run '^$' -bench '^BenchmarkMontyDecompose$/^unresolved_name_lookup$' -benchtime=500x -count=1 .
 
+      - name: Compare native tracebacks against pinned Monty fixtures
+        if: matrix.name == 'linux-amd64'
+        env:
+          GOMONTY_CACHE_DIR: ${{ runner.temp }}/gomonty-cache
+        run: make check-monty
+
       - name: Run single-worker snapshot recovery stress
         if: matrix.name == 'linux-amd64'
         env:

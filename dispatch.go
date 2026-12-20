@@ -159,8 +159,8 @@ func dispatchSnapshot(ctx context.Context, snapshot *Snapshot, cfg dispatchConfi
 		call.Args = append([]Value{receiver}, call.Args...)
 	}
 	if handler == nil {
-		message := fmt.Sprintf("unable to find %q in external functions", call.FunctionName)
-		return Raise(Exception{Type: "LookupError", Arg: &message}), nil
+		// Let Monty raise NameError with the original source range.
+		return Result{kind: resultKindNotFound}, nil
 	}
 	result, err := normalizeCallbackResult(handler(ctx, call))
 	if result.IsNotHandled() {

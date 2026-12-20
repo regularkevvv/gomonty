@@ -397,6 +397,36 @@ impl From<PoolError> for FfiError {
     }
 }
 
+// The pool executes a one-shot runner as the first feed of a fresh REPL.
+// Translate only that feed. Nested eval/exec, imports and actual REPL feeds
+// retain their distinct filenames in callbacks and both traceback views.
+const FIRST_FEED: &str = "<python-input-0>";
+
+fn execution_error(error: PoolError, script_name: &str, is_repl: bool) -> FfiError {
+    let PoolError::Runtime(mut exception) = error else {
+        return error.into();
+    };
+    if is_repl
+        || !exception
+            .traceback()
+            .iter()
+            .any(|frame| frame.filename == FIRST_FEED)
+    {
+        return FfiError::Exception(exception);
+    }
+    let mut frames = exception.traceback().to_vec();
+    for frame in &mut frames {
+        if frame.filename == FIRST_FEED {
+            script_name.clone_into(&mut frame.filename);
+        }
+    }
+    let data = exception.take_data();
+    FfiError::Exception(
+        MontyException::with_traceback(exception.exc_type(), exception.into_message(), frames)
+            .with_data(data),
+    )
+}
+
 impl StoredProgress {
     fn describe(&self) -> WireProgressPayload {
         match self {
@@ -523,6 +553,12 @@ fn describe_event(event: &TurnEvent, script_name: &str, is_repl: bool) -> WirePr
             payload.variant = WIRE_PROGRESS_COMPLETE;
             payload.output = Some(WireValue::from_monty(output));
         }
+    }
+    if !is_repl
+        && let Some(position) = &mut payload.position
+        && position.filename == FIRST_FEED
+    {
+        script_name.clone_into(&mut position.filename);
     }
     payload
 }
@@ -726,6 +762,7 @@ fn decode_call_result(result: WireCallResult) -> Result<ResumeValue, FfiError> {
         ))),
         WIRE_CALL_RESULT_PENDING => Ok(ResumeValue::Future),
         wire::WIRE_CALL_RESULT_NOT_HANDLED => Ok(ResumeValue::NotHandled),
+        wire::WIRE_CALL_RESULT_NOT_FOUND => Ok(ResumeValue::NotFound),
         other => Err(FfiError::Api(format!("unknown call result kind: {other}"))),
     }
 }
@@ -851,14 +888,14 @@ fn start_runner(
         false,
         &mut on_print_sync(|stream, text| collect_print(&mut prints, stream, text)),
     ));
-    let event = match event {
-        Ok(event) => event,
-        Err(error) => return Err((error.into(), prints)),
-    };
     let script_name = repl_options
         .script_name
         .clone()
         .unwrap_or_else(|| "main.py".to_owned());
+    let event = match event {
+        Ok(event) => event,
+        Err(error) => return Err((execution_error(error, &script_name, false), prints)),
+    };
     match progress_from_event(
         pool,
         checkout,
@@ -1038,7 +1075,7 @@ fn advance_progress(
             } else {
                 None
             };
-            return Err((error.into(), repl, prints));
+            return Err((execution_error(error, &script_name, is_repl), repl, prints));
         }
     };
     match progress_from_event(

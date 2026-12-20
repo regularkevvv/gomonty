@@ -255,8 +255,10 @@ The helper loop will wait for the result and resume Monty automatically.
 Use `Start` or `FeedStart` for manual dispatch. A method snapshot contains
 only explicit arguments. Its `ObjectID` identifies the receiver. A name lookup
 with an object ID requests a lazy attribute. `Position` uses half-open UTF-8
-byte offsets in `Position.Filename`. Answer unserved OS requests with
-`ResumeNotHandled`. For `SystemSleep`, wait the capped duration, then return
+byte offsets in `Position.Filename`. For a one-shot runner, callbacks and
+tracebacks use `ScriptName`. REPL feeds keep their individual names.
+Use `ResumeNotFound` for an unknown function and `ResumeNotHandled` for an
+unserved OS request. For `SystemSleep`, wait the capped duration, then return
 `None` or resolve an asynchronous sleep as a future.
 
 This example answers a single host call by hand.

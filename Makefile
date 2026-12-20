@@ -2,7 +2,7 @@ REPO := regularkevvv/gomonty
 REVISION ?= 1
 export CARGO_TARGET_DIR ?= $(CURDIR)/target
 
-.PHONY: check check-source check-native refresh-monty stage-runtime runtime-release-check runtime-release-prep import-runtime publish-runtime
+.PHONY: check check-source check-native check-monty refresh-monty stage-runtime runtime-release-check runtime-release-prep import-runtime publish-runtime
 
 check: check-source check-native
 
@@ -14,6 +14,16 @@ check-native:
 	CGO_ENABLED=0 go test -count=1 ./...
 	go test -race -count=1 ./...
 	cd examples && CGO_ENABLED=0 go run ./cmd/example
+	$(MAKE) check-monty
+
+check-monty:
+	@set -eu; \
+	host="$$(rustc -vV | awk '/^host:/ {print $$2}')"; \
+	manifest="$$(cargo metadata --locked --format-version=1 --filter-platform "$$host" | jq -er '.packages[] | select(.name == "monty") | .manifest_path')"; \
+	traces="$$(mktemp)"; trap 'rm -f "$$traces"' EXIT; \
+	CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 cargo run --locked --quiet \
+		-p monty-go-ffi --example monty_tracebacks -- "$$(dirname "$$manifest")/test_cases" > "$$traces"; \
+	GOMONTY_TEST_MONTY_TRACES="$$traces" CGO_ENABLED=0 go test -count=1 -run '^TestMontyTracebacks$$' .
 
 refresh-monty:
 	@test -n "$(MONTY_REV)" || { echo "Pass MONTY_REV=<reviewed 40-character SHA>"; exit 1; }
