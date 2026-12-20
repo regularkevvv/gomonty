@@ -117,13 +117,21 @@ worker, and Go CI repeats exception and timeout recovery on both architectures.
 Every archive smoke test also checks that the REPL preserves mutations made
 before an ordinary exception.
 
+## Upgrading from v0.1.0
+
+v0.1.1 uses the same [verified native runtime](https://github.com/regularkevvv/gomonty/releases/tag/runtime-monty-v1.8.0-beta.2-a47011c1987a-2)
+and saved state format as v0.1.0. Keep your prepared runtime and sessions.
+The patch fixes two internal linker tests that tried to execute a read-only
+script when run from the Go module cache. Release verification now runs
+every Go package test from the downloaded module.
+
 ## Migration from v0.0.15
 
 1. Complete or abandon outstanding suspensions under the old runtime. Save the
    source and application inputs needed to reconstruct sessions. **Runner, REPL
    and in-flight dumps from the old version are incompatible**. Keep dumps
    private and only restore trusted data from the same release.
-2. Update both the Go dependency and the preparation CLI to v0.1.0. Run
+2. Update both the Go dependency and the preparation CLI to v0.1.1. Run
    `gomonty prepare download` in the target execution environment, or build
    the exact source with Rust 1.98.0. Restart the Go process so the loader and
    pool use the new pair. Versioned caches allow older applications to coexist.

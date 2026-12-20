@@ -44,6 +44,10 @@ test "$digest" = "$(jq -er .native_source_sha256 "$source_dir/internal/runtimebu
 printf 'Verified native source digest %s\n' "$digest"
 go install "$module/cmd/gomonty@$resolved"
 "$GOBIN/gomonty" prepare download --json
+# The proxy ZIP has different file permissions from a Git checkout. Exercise
+# every package from the module cache with the verified public runtime.
+go test -mod=readonly -count=1 "$module/..."
+go mod verify
 cat >main.go <<'GO'
 package main
 

@@ -8,10 +8,11 @@ This independently maintained fork of [ewhauser/gomonty](https://github.com/ewha
 keeps the package name `monty`. It uses a shared library and a version-matched
 worker process through `purego`, including when `CGO_ENABLED=0`.
 
-**v0.1.0 uses unreleased Monty main changes.** The pinned revision is
+**v0.1.1 uses unreleased Monty main changes.** The pinned revision is
 [`a47011c1987a`](https://github.com/pydantic/monty/commit/a47011c1987a52f023ee0e4d2abbc982fde29fbc),
-31 commits after v1.8.0-beta.2. Saved runners, REPL sessions and snapshots
-from v0.0.15 require recreation. Review the [upgrade and rollback guide](docs/monty-upgrade.md)
+31 commits after v1.8.0-beta.2. The runtime and saved state format are
+unchanged from v0.1.0. Saved runners, REPL sessions and snapshots from
+v0.0.15 require recreation. Review the [upgrade and rollback guide](docs/monty-upgrade.md)
 before switching an application.
 
 ## Distribution
@@ -51,8 +52,8 @@ layer.
 Install the source-only module and preparation command at the same version:
 
 ```bash
-go get github.com/regularkevvv/gomonty@v0.1.0
-go install github.com/regularkevvv/gomonty/cmd/gomonty@v0.1.0
+go get github.com/regularkevvv/gomonty@v0.1.1
+go install github.com/regularkevvv/gomonty/cmd/gomonty@v0.1.1
 ```
 
 Then choose one explicit preparation mode:

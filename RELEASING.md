@@ -165,8 +165,9 @@ runtime. Run the clean consumer against the commit before tagging and the
 public version afterward. The check uses isolated caches, the Go module
 proxy and checksum database. It checks the Git origin, rejects bundled
 native binaries and recomputes the native source digest from the downloaded
-module. It installs the matching CLI and verifies a complex-number round
-trip in a separate worker process. Allow the proxy to observe the new tag.
+module. It installs the matching CLI, runs all Go package tests from the
+read-only module cache with the public runtime and verifies a complex-number
+round trip in a separate worker process. Allow the proxy to observe the new tag.
 
 ```sh
 make verify-module VERSION=FULL_COMMIT_SHA
